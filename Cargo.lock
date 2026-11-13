@@ -1356,6 +1356,7 @@ name = "millet-tests"
 version = "0.1.0"
 dependencies = [
  "millet-core",
+ "millet-memory",
 ]
 
 [[package]]
