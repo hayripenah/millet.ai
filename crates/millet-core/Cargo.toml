@@ -1,0 +1,11 @@
+[package]
+name = "millet-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+millet-tokenizer.workspace = true
+millet-nn.workspace = true
+millet-memory.workspace = true
+millet-sandbox.workspace = true

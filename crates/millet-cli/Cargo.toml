@@ -1,0 +1,12 @@
+[package]
+name = "millet-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "millet"
+path = "src/main.rs"
+
+[dependencies]
+millet-core.workspace = true
