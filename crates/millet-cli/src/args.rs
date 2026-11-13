@@ -5,11 +5,19 @@ pub enum Command {
     InitSlm(InitSlmArgs),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UiMode {
+    Auto,
+    Tui,
+    Repl,
+}
+
 pub struct ReplArgs {
     pub db: PathBuf,
     pub tok: Option<PathBuf>,
     pub weights: Option<PathBuf>,
     pub allow: Vec<String>,
+    pub ui: UiMode,
     pub help: bool,
     pub version: bool,
 }
@@ -40,6 +48,7 @@ impl ReplArgs {
         let mut tok = None;
         let mut weights = None;
         let mut allow = Vec::new();
+        let mut ui = UiMode::Auto;
         let mut help = false;
         let mut version = false;
         while let Some(arg) = iter.next() {
@@ -60,6 +69,8 @@ impl ReplArgs {
                 "--allow" => {
                     allow.push(iter.next().ok_or("missing domain after --allow")?);
                 }
+                "--tui" => ui = UiMode::Tui,
+                "--repl" => ui = UiMode::Repl,
                 other if other.starts_with('-') => return Err(format!("unknown flag: {other}")),
                 other => return Err(format!("unexpected argument: {other}")),
             }
@@ -72,6 +83,7 @@ impl ReplArgs {
             tok,
             weights,
             allow,
+            ui,
             help,
             version,
         })
