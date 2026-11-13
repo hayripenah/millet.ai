@@ -1,8 +1,11 @@
-use crate::mmap::MappedWeights;
+use crate::mmap::{MappedWeights, MmapError};
 use crate::ssm::{SsmCell, SsmState};
 use crate::weights::{WeightHeader, VERSION};
 use millet_tensor::{TernaryMat, TensorError};
 use millet_tokenizer::TokenId;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelConfig {
@@ -14,6 +17,8 @@ pub struct ModelConfig {
 #[derive(Debug)]
 pub enum ModelError {
     Tensor(TensorError),
+    Mmap(MmapError),
+    Io(std::io::Error),
     BadHeader,
     BadLayout,
     Oov,
@@ -22,6 +27,18 @@ pub enum ModelError {
 impl From<TensorError> for ModelError {
     fn from(value: TensorError) -> Self {
         Self::Tensor(value)
+    }
+}
+
+impl From<MmapError> for ModelError {
+    fn from(value: MmapError) -> Self {
+        Self::Mmap(value)
+    }
+}
+
+impl From<std::io::Error> for ModelError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
     }
 }
 
@@ -117,6 +134,32 @@ impl MicroSsmLm {
 
     pub fn from_mapped(mapped: &MappedWeights) -> Result<Self, ModelError> {
         Self::from_bytes(mapped.as_bytes())
+    }
+
+    pub fn load(path: &Path) -> Result<Self, ModelError> {
+        let mapped = MappedWeights::open(path)?;
+        Self::from_mapped(&mapped)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ModelError> {
+        let bytes = self.to_bytes()?;
+        let mut file = fs::File::create(path)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    // Deterministic stub weights sized for a tokenizer vocab; for bootstrapping offline packs.
+    pub fn stub(config: ModelConfig) -> Result<Self, ModelError> {
+        let embed = TernaryMat::zeros(config.vocab_size, config.d_model);
+        let head = TernaryMat::zeros(config.vocab_size, config.d_model);
+        let mut layers = Vec::with_capacity(config.n_layer);
+        for _ in 0..config.n_layer {
+            let a = vec![0.9_f32; config.d_model];
+            let out_proj = TernaryMat::zeros(config.d_model, config.d_model);
+            layers.push(SsmCell::new(config.d_model, a, out_proj));
+        }
+        Self::new(config, embed, layers, head)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ModelError> {

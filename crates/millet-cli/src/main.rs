@@ -1,12 +1,16 @@
 #![forbid(unsafe_code)]
 
+mod args;
+
+use args::{Command, InitSlmArgs, ReplArgs};
 use millet_core::{
-    Access, Agent, AuditEntry, Execution, Feedback, Learned, MemoryDb, NetworkPolicy, Origin, Plan,
-    ReadOnlyCommand, Step, Thinking,
+    train_bpe, Access, Agent, AuditEntry, Execution, Feedback, Learned, MemoryDb, MicroSsmLm,
+    ModelConfig, NetworkPolicy, Origin, Plan, ReadOnlyCommand, Step, Thinking, Tokenizer,
 };
 use std::env;
+use std::fs;
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -17,13 +21,21 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), ExitCode> {
-    let args = Args::parse(env::args().skip(1)).map_err(|msg| {
+    let cmd = Command::parse(env::args().skip(1)).map_err(|msg| {
         eprintln!("{msg}");
         ExitCode::from(2)
     })?;
+    match cmd {
+        Command::InitSlm(args) => init_slm(args),
+        Command::Repl(args) => run_repl(args),
+    }
+}
+
+fn run_repl(args: ReplArgs) -> Result<(), ExitCode> {
     if args.help {
         println!(
-            "usage: millet [--db PATH] [-h|--help] [-V|--version]\n\
+            "usage: millet [--db PATH] [--tok PATH --weights PATH] [-h|--help] [-V|--version]\n\
+             millet init-slm [--out DIR] [--vocab N] [--d-model N] [--n-layer N]\n\
              interactive REPL; network disabled by default"
         );
         return Ok(());
@@ -37,9 +49,26 @@ fn run() -> Result<(), ExitCode> {
         eprintln!("memory: {e:?}");
         ExitCode::from(1)
     })?;
-    let agent = Agent::new(NetworkPolicy::Disabled).with_memory(memory);
+    let mut agent = Agent::new(NetworkPolicy::Disabled).with_memory(memory);
+    let mut slm = "off";
+    if let (Some(tok), Some(weights)) = (&args.tok, &args.weights) {
+        let tokenizer = Tokenizer::load(tok).map_err(|e| {
+            eprintln!("tokenizer: {e:?}");
+            ExitCode::from(1)
+        })?;
+        let model = MicroSsmLm::load(weights).map_err(|e| {
+            eprintln!("weights: {e:?}");
+            ExitCode::from(1)
+        })?;
+        if model.config().vocab_size < tokenizer.model().vocab.len() {
+            eprintln!("weights vocab_size smaller than tokenizer");
+            return Err(ExitCode::from(1));
+        }
+        agent = agent.with_model(tokenizer, model);
+        slm = "on";
+    }
     println!(
-        "millet {}  db={}  net=disabled",
+        "millet {}  db={}  net=disabled  slm={slm}",
         env!("CARGO_PKG_VERSION"),
         args.db.display()
     );
@@ -50,31 +79,56 @@ fn run() -> Result<(), ExitCode> {
     })
 }
 
-struct Args {
-    db: PathBuf,
-    help: bool,
-    version: bool,
-}
-
-impl Args {
-    fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
-        let mut db = PathBuf::from("millet.db");
-        let mut help = false;
-        let mut version = false;
-        let mut it = args.into_iter();
-        while let Some(arg) = it.next() {
-            match arg.as_str() {
-                "-h" | "--help" => help = true,
-                "-V" | "--version" => version = true,
-                "--db" => {
-                    db = PathBuf::from(it.next().ok_or_else(|| "missing --db path".to_owned())?);
-                }
-                other if other.starts_with('-') => return Err(format!("unknown flag: {other}")),
-                other => return Err(format!("unexpected argument: {other}")),
-            }
-        }
-        Ok(Self { db, help, version })
-    }
+fn init_slm(args: InitSlmArgs) -> Result<(), ExitCode> {
+    fs::create_dir_all(&args.out_dir).map_err(|e| {
+        eprintln!("out dir: {e}");
+        ExitCode::from(1)
+    })?;
+    let corpus = [
+        "ls -la /tmp",
+        "cat /etc/hosts",
+        "uname -a",
+        "df -h",
+        "ps aux",
+        "whoami",
+        "pwd",
+        "echo hello",
+        "cargo test --workspace",
+        "Türkçe teknik terim dosya yolu",
+    ];
+    let model = train_bpe(corpus.iter().copied(), args.vocab).map_err(|e| {
+        eprintln!("train: {e:?}");
+        ExitCode::from(1)
+    })?;
+    let tokenizer = Tokenizer::new(model);
+    let tok_path = args.out_dir.join("tokenizer.mltk");
+    let weights_path = args.out_dir.join("model.mlnn");
+    tokenizer.save(&tok_path).map_err(|e| {
+        eprintln!("save tok: {e:?}");
+        ExitCode::from(1)
+    })?;
+    let slm = MicroSsmLm::stub(ModelConfig {
+        d_model: args.d_model.max(1),
+        n_layer: args.n_layer.max(1),
+        vocab_size: tokenizer.model().vocab.capacity(),
+    })
+    .map_err(|e| {
+        eprintln!("stub: {e:?}");
+        ExitCode::from(1)
+    })?;
+    slm.save(&weights_path).map_err(|e| {
+        eprintln!("save weights: {e:?}");
+        ExitCode::from(1)
+    })?;
+    println!(
+        "wrote {} and {} (vocab={} d_model={} n_layer={})",
+        tok_path.display(),
+        weights_path.display(),
+        tokenizer.model().vocab.capacity(),
+        args.d_model.max(1),
+        args.n_layer.max(1)
+    );
+    Ok(())
 }
 
 fn open_memory(path: &Path) -> Result<MemoryDb, millet_core::MemoryError> {

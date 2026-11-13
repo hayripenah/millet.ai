@@ -13,6 +13,18 @@ impl BpeModel {
     pub fn merges(&self) -> &[(String, String)] {
         &self.merges
     }
+
+    pub fn from_parts(vocab: Vocab, merges: Vec<(String, String)>) -> Self {
+        let mut merge_rank = HashMap::with_capacity(merges.len());
+        for (rank, pair) in merges.iter().cloned().enumerate() {
+            merge_rank.insert(pair, rank as u32);
+        }
+        Self {
+            vocab,
+            merges,
+            merge_rank,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -2,14 +2,16 @@
 
 use eframe::egui;
 use millet_core::{
-    Access, Agent, AuditEntry, Execution, Feedback, Learned, MemoryDb, NetworkPolicy, Origin, Plan,
-    ReadOnlyCommand, Step, Thinking,
+    Access, Agent, AuditEntry, Execution, Feedback, Learned, MemoryDb, MicroSsmLm, NetworkPolicy,
+    Origin, Plan, ReadOnlyCommand, Step, Thinking, Tokenizer,
 };
 use std::env;
 use std::path::{Path, PathBuf};
 
 fn main() -> eframe::Result<()> {
     let mut db = PathBuf::from("millet.db");
+    let mut tok = None;
+    let mut weights = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -18,8 +20,14 @@ fn main() -> eframe::Result<()> {
                     db = PathBuf::from(path);
                 }
             }
+            "--tok" => {
+                tok = args.next().map(PathBuf::from);
+            }
+            "--weights" => {
+                weights = args.next().map(PathBuf::from);
+            }
             "-h" | "--help" => {
-                eprintln!("usage: millet-desktop [--db PATH]");
+                eprintln!("usage: millet-desktop [--db PATH] [--tok PATH --weights PATH]");
                 return Ok(());
             }
             "-V" | "--version" => {
@@ -32,6 +40,10 @@ fn main() -> eframe::Result<()> {
             }
         }
     }
+    if tok.is_some() != weights.is_some() {
+        eprintln!("--tok and --weights must be set together");
+        std::process::exit(2);
+    }
 
     let memory = match open_memory(&db) {
         Ok(db) => db,
@@ -40,7 +52,18 @@ fn main() -> eframe::Result<()> {
             std::process::exit(1);
         }
     };
-    let agent = Agent::new(NetworkPolicy::Disabled).with_memory(memory);
+    let mut agent = Agent::new(NetworkPolicy::Disabled).with_memory(memory);
+    if let (Some(tok), Some(weights)) = (tok, weights) {
+        let tokenizer = Tokenizer::load(&tok).unwrap_or_else(|e| {
+            eprintln!("tokenizer: {e:?}");
+            std::process::exit(1);
+        });
+        let model = MicroSsmLm::load(&weights).unwrap_or_else(|e| {
+            eprintln!("weights: {e:?}");
+            std::process::exit(1);
+        });
+        agent = agent.with_model(tokenizer, model);
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

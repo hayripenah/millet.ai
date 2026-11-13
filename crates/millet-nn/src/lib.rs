@@ -90,4 +90,20 @@ mod tests {
         assert_eq!(loaded.config().vocab_size, 8);
         let _ = std::fs::remove_file(&path);
     }
+
+    #[test]
+    fn save_load_path_roundtrip() {
+        let model = MicroSsmLm::stub(ModelConfig {
+            d_model: 8,
+            n_layer: 1,
+            vocab_size: 64,
+        })
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("millet-nn-save-{}.mlnn", std::process::id()));
+        model.save(&path).unwrap();
+        let loaded = MicroSsmLm::load(&path).unwrap();
+        assert_eq!(loaded.config().d_model, 8);
+        assert_eq!(loaded.config().vocab_size, 64);
+        let _ = std::fs::remove_file(&path);
+    }
 }
