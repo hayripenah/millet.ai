@@ -1,5 +1,490 @@
 #![forbid(unsafe_code)]
 
-fn main() {
-    println!("millet.ai desktop {}", env!("CARGO_PKG_VERSION"));
+use eframe::egui;
+use millet_core::{
+    Access, Agent, AuditEntry, Execution, Feedback, Learned, MemoryDb, NetworkPolicy, Origin, Plan,
+    ReadOnlyCommand, Step, Thinking,
+};
+use std::env;
+use std::path::{Path, PathBuf};
+
+fn main() -> eframe::Result<()> {
+    let mut db = PathBuf::from("millet.db");
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--db" => {
+                if let Some(path) = args.next() {
+                    db = PathBuf::from(path);
+                }
+            }
+            "-h" | "--help" => {
+                eprintln!("usage: millet-desktop [--db PATH]");
+                return Ok(());
+            }
+            "-V" | "--version" => {
+                println!("millet-desktop {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            other => {
+                eprintln!("unknown argument: {other}");
+                return Ok(());
+            }
+        }
+    }
+
+    let memory = match open_memory(&db) {
+        Ok(db) => db,
+        Err(e) => {
+            eprintln!("memory: {e:?}");
+            std::process::exit(1);
+        }
+    };
+    let agent = Agent::new(NetworkPolicy::Disabled).with_memory(memory);
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([720.0, 520.0])
+            .with_min_inner_size([480.0, 360.0])
+            .with_title("millet.ai"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "millet.ai",
+        options,
+        Box::new(move |_cc| Ok(Box::new(App::new(agent, db)))),
+    )
+}
+
+fn open_memory(path: &Path) -> Result<MemoryDb, millet_core::MemoryError> {
+    if path.exists() {
+        MemoryDb::open(path)
+    } else {
+        MemoryDb::create(path)
+    }
+}
+
+enum State {
+    Thinking {
+        agent: Agent<Thinking>,
+        draft: Vec<Step>,
+        pending: Option<Plan>,
+    },
+    Executing {
+        agent: Agent<Execution>,
+    },
+}
+
+struct App {
+    state: Option<State>,
+    db: PathBuf,
+    intent: String,
+    command: String,
+    write_path: String,
+    log: String,
+}
+
+impl App {
+    fn new(agent: Agent<Thinking>, db: PathBuf) -> Self {
+        Self {
+            state: Some(State::Thinking {
+                agent,
+                draft: Vec::new(),
+                pending: None,
+            }),
+            db,
+            intent: String::new(),
+            command: String::new(),
+            write_path: String::new(),
+            log: String::new(),
+        }
+    }
+
+    fn push_log(&mut self, line: impl AsRef<str>) {
+        if !self.log.is_empty() {
+            self.log.push('\n');
+        }
+        self.log.push_str(line.as_ref());
+    }
+
+    fn with_thinking<R>(&mut self, f: impl FnOnce(&mut Agent<Thinking>, &mut Vec<Step>, &mut Option<Plan>, &mut String) -> R) -> Option<R> {
+        match self.state.as_mut()? {
+            State::Thinking {
+                agent,
+                draft,
+                pending,
+            } => Some(f(agent, draft, pending, &mut self.log)),
+            State::Executing { .. } => None,
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("millet.ai");
+                ui.label(format!("v{}", env!("CARGO_PKG_VERSION")));
+                ui.separator();
+                ui.label(format!("db={}", self.db.display()));
+                ui.separator();
+                ui.label("net=disabled");
+                ui.separator();
+                match self.state.as_ref() {
+                    Some(State::Thinking { agent, draft, pending }) => {
+                        ui.label(format!(
+                            "thinking  tokens={}  crystals={}  draft={}  pending={}",
+                            agent.tokens_used(),
+                            agent.memory().map(|m| m.crystals().len()).unwrap_or(0),
+                            draft.len(),
+                            pending.is_some()
+                        ));
+                    }
+                    Some(State::Executing { agent }) => {
+                        ui.label(format!(
+                            "execution  steps={}  audit={}  tokens={}",
+                            agent.plan().steps().len(),
+                            agent.audit().entries().len(),
+                            agent.tokens_used()
+                        ));
+                    }
+                    None => {}
+                }
+            });
+        });
+
+        egui::TopBottomPanel::bottom("log")
+            .resizable(true)
+            .default_height(160.0)
+            .show(ctx, |ui| {
+                ui.label("log");
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.monospace(&self.log);
+                    });
+            });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            match self.state.as_ref().map(|s| matches!(s, State::Thinking { .. })) {
+                Some(true) => self.ui_thinking(ui),
+                Some(false) => self.ui_executing(ui),
+                None => {}
+            }
+        });
+    }
+}
+
+impl App {
+    fn ui_thinking(&mut self, ui: &mut egui::Ui) {
+        ui.label("observe / draft / plan");
+        ui.horizontal(|ui| {
+            ui.label("command");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.command)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("whoami"),
+            );
+        });
+        ui.horizontal(|ui| {
+            if ui.button("observe").clicked() {
+                let cmd = self.command.clone();
+                if let Some(()) = self.with_thinking(|agent, _, _, log| {
+                    match ReadOnlyCommand::parse(&cmd) {
+                        Ok(ro) => match agent.observe(&ro) {
+                            Ok(out) => append_output(log, out.exit_code, &out.stdout, &out.stderr, out.timed_out),
+                            Err(e) => {
+                                log.push_str(&format!("\nobserve error: {e:?}"));
+                            }
+                        },
+                        Err(e) => log.push_str(&format!("\nnot read-only: {e:?}")),
+                    }
+                }) {}
+            }
+            if ui.button("add (ro)").clicked() {
+                let cmd = self.command.clone();
+                if cmd.trim().is_empty() {
+                    self.push_log("add: empty command");
+                } else if let Some(()) = self.with_thinking(|_, draft, _, log| {
+                    draft.push(Step::new(cmd));
+                    log.push_str(&format!("\ndraft +1 ({})", draft.len()));
+                }) {}
+            }
+            if ui.button("add (raw)").clicked() {
+                let cmd = self.command.clone();
+                if cmd.trim().is_empty() {
+                    self.push_log("raw: empty command");
+                } else if let Some(()) = self.with_thinking(|_, draft, _, log| {
+                    draft.push(Step::new(cmd).unconfined());
+                    log.push_str(&format!("\ndraft +1 unconfined ({})", draft.len()));
+                }) {}
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("write path");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.write_path)
+                    .desired_width(180.0)
+                    .hint_text("file"),
+            );
+            if ui.button("add (write)").clicked() {
+                let path = self.write_path.clone();
+                let cmd = self.command.clone();
+                if path.trim().is_empty() || cmd.trim().is_empty() {
+                    self.push_log("write: need path and command");
+                } else if let Some(()) = self.with_thinking(|_, draft, _, log| {
+                    draft.push(Step::new(cmd).writes(path));
+                    log.push_str(&format!("\ndraft +1 write ({})", draft.len()));
+                }) {}
+            }
+            if ui.button("clear").clicked() {
+                if let Some(()) = self.with_thinking(|_, draft, pending, log| {
+                    draft.clear();
+                    *pending = None;
+                    log.push_str("\ncleared");
+                }) {}
+            }
+        });
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("intent");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.intent)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("optional intent"),
+            );
+        });
+        ui.horizontal(|ui| {
+            if ui.button("propose").clicked() {
+                let intent = self.intent.clone();
+                if let Some(()) = self.with_thinking(|agent, draft, pending, log| {
+                    if draft.is_empty() {
+                        log.push_str("\ndraft empty");
+                        return;
+                    }
+                    let steps = std::mem::take(draft);
+                    *pending = Some(if intent.trim().is_empty() {
+                        agent.propose(steps)
+                    } else {
+                        agent.propose_for(&intent, &[], steps)
+                    });
+                    log.push_str("\npending plan ready");
+                    append_plan(log, pending.as_ref().unwrap());
+                }) {}
+            }
+            if ui.button("plan (crystal/slm)").clicked() {
+                let intent = self.intent.clone();
+                if intent.trim().is_empty() {
+                    self.push_log("plan: need intent");
+                } else if let Some(()) = self.with_thinking(|agent, _, pending, log| {
+                    match agent.plan(&intent, &[]) {
+                        Ok(Some(plan)) => {
+                            *pending = Some(plan);
+                            append_plan(log, pending.as_ref().unwrap());
+                        }
+                        Ok(None) => log.push_str("\nno crystal/model match"),
+                        Err(e) => log.push_str(&format!("\nplan error: {e:?}")),
+                    }
+                }) {}
+            }
+            if ui.button("approve").clicked() {
+                self.approve();
+            }
+        });
+
+        if let Some(State::Thinking { draft, pending, .. }) = self.state.as_ref() {
+            ui.separator();
+            if let Some(plan) = pending {
+                ui.label("pending plan");
+                show_plan(ui, plan);
+            } else if !draft.is_empty() {
+                ui.label("draft");
+                for (i, step) in draft.iter().enumerate() {
+                    ui.label(format!("  [{i}] ({}) {}", access_label(step), step.command()));
+                }
+            }
+        }
+    }
+
+    fn ui_executing(&mut self, ui: &mut egui::Ui) {
+        if let Some(State::Executing { agent }) = self.state.as_ref() {
+            ui.label("approved plan");
+            show_plan(ui, agent.plan());
+        }
+        ui.horizontal(|ui| {
+            if ui.button("step").clicked() {
+                if let Some(State::Executing { agent }) = self.state.as_mut() {
+                    match agent.step() {
+                        Some(entry) => {
+                            let owned = entry.clone();
+                            append_entry(&mut self.log, &owned);
+                        }
+                        None => self.push_log("no more steps"),
+                    }
+                }
+            }
+            if ui.button("run").clicked() {
+                if let Some(State::Executing { agent }) = self.state.as_mut() {
+                    let ok = agent.run();
+                    for entry in agent.audit().entries() {
+                        append_entry(&mut self.log, entry);
+                    }
+                    self.push_log(if ok { "ok" } else { "failed" });
+                }
+            }
+            if ui.button("rollback").clicked() {
+                if let Some(State::Executing { agent }) = self.state.as_mut() {
+                    let report = agent.rollback();
+                    self.push_log(format!(
+                        "rollback restored={} failed={}",
+                        report.restored, report.failed
+                    ));
+                }
+            }
+            if ui.button("done +").clicked() {
+                self.conclude(Feedback::Positive);
+            }
+            if ui.button("done -").clicked() {
+                self.conclude(Feedback::Negative);
+            }
+            if ui.button("done").clicked() {
+                self.conclude(Feedback::None);
+            }
+        });
+    }
+
+    fn approve(&mut self) {
+        let Some(State::Thinking {
+            agent,
+            mut draft,
+            pending,
+        }) = self.state.take()
+        else {
+            return;
+        };
+        match pending {
+            Some(plan) => {
+                draft.clear();
+                self.state = Some(State::Executing {
+                    agent: agent.into_execution(plan.approve()),
+                });
+                self.push_log("approved");
+            }
+            None => {
+                self.push_log("no pending plan");
+                self.state = Some(State::Thinking {
+                    agent,
+                    draft,
+                    pending: None,
+                });
+            }
+        }
+    }
+
+    fn conclude(&mut self, feedback: Feedback) {
+        let Some(State::Executing { agent }) = self.state.take() else {
+            return;
+        };
+        let done = agent.conclude(feedback);
+        self.push_log(format!("learned={}", format_learned(&done.learned)));
+        self.state = Some(State::Thinking {
+            agent: done.agent,
+            draft: Vec::new(),
+            pending: None,
+        });
+    }
+}
+
+fn show_plan(ui: &mut egui::Ui, plan: &Plan) {
+    let origin = match plan.origin() {
+        Origin::Manual => "manual".to_owned(),
+        Origin::Crystal(id) => format!("crystal:{id}"),
+        Origin::Model => "model".to_owned(),
+    };
+    ui.label(format!(
+        "origin={origin} tokens={} intent={:?}",
+        plan.tokens(),
+        plan.intent()
+    ));
+    for (i, step) in plan.steps().iter().enumerate() {
+        ui.label(format!("  [{i}] ({}) {}", access_label(step), step.command()));
+    }
+}
+
+fn access_label(step: &Step) -> String {
+    match step.access() {
+        Access::ReadOnly => "ro".into(),
+        Access::Writes(paths) => format!(
+            "rw:{}",
+            paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Access::Unconfined => "raw".into(),
+    }
+}
+
+fn append_plan(log: &mut String, plan: &Plan) {
+    let origin = match plan.origin() {
+        Origin::Manual => "manual".to_owned(),
+        Origin::Crystal(id) => format!("crystal:{id}"),
+        Origin::Model => "model".to_owned(),
+    };
+    log.push_str(&format!(
+        "\norigin={origin} tokens={} intent={:?}",
+        plan.tokens(),
+        plan.intent()
+    ));
+    for (i, step) in plan.steps().iter().enumerate() {
+        log.push_str(&format!(
+            "\n  [{i}] ({}) {}",
+            access_label(step),
+            step.command()
+        ));
+    }
+}
+
+fn append_entry(log: &mut String, entry: &AuditEntry) {
+    append_output(
+        log,
+        entry.exit_code,
+        &entry.stdout,
+        &entry.stderr,
+        entry.timed_out,
+    );
+    log.push_str(&format!("\n$ {}", entry.command));
+}
+
+fn append_output(log: &mut String, exit: Option<i32>, stdout: &[u8], stderr: &[u8], timed_out: bool) {
+    if !stdout.is_empty() {
+        log.push('\n');
+        log.push_str(&String::from_utf8_lossy(stdout));
+    }
+    if !stderr.is_empty() {
+        log.push('\n');
+        log.push_str(&String::from_utf8_lossy(stderr));
+    }
+    match exit {
+        Some(code) => log.push_str(&format!(
+            "\nexit={code}{}",
+            if timed_out { " timeout" } else { "" }
+        )),
+        None => log.push_str(&format!(
+            "\nexit=none{}",
+            if timed_out { " timeout" } else { "" }
+        )),
+    }
+}
+
+fn format_learned(learned: &Result<Learned, millet_core::MemoryError>) -> String {
+    match learned {
+        Ok(Learned::Nothing) => "nothing".into(),
+        Ok(Learned::Crystallized(id)) => format!("crystallized:{id}"),
+        Ok(Learned::Reinforced(id)) => format!("reinforced:{id}"),
+        Ok(Learned::Penalized(id)) => format!("penalized:{id}"),
+        Err(e) => format!("error:{e:?}"),
+    }
 }
