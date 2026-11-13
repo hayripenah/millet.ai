@@ -2,8 +2,8 @@
 
 use eframe::egui;
 use millet_core::{
-    Access, Agent, AuditEntry, Execution, Feedback, Learned, MemoryDb, MicroSsmLm, NetworkPolicy,
-    Origin, Plan, ReadOnlyCommand, Step, Thinking, Tokenizer,
+    Access, Agent, AuditEntry, Domain, Execution, Feedback, Learned, MemoryDb, MicroSsmLm,
+    NetworkPolicy, Origin, Plan, ReadOnlyCommand, Step, Thinking, Tokenizer,
 };
 use std::env;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ fn main() -> eframe::Result<()> {
     let mut db = PathBuf::from("millet.db");
     let mut tok = None;
     let mut weights = None;
+    let mut allow = Vec::new();
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -26,8 +27,15 @@ fn main() -> eframe::Result<()> {
             "--weights" => {
                 weights = args.next().map(PathBuf::from);
             }
+            "--allow" => {
+                if let Some(host) = args.next() {
+                    allow.push(host);
+                }
+            }
             "-h" | "--help" => {
-                eprintln!("usage: millet-desktop [--db PATH] [--tok PATH --weights PATH]");
+                eprintln!(
+                    "usage: millet-desktop [--db PATH] [--tok PATH --weights PATH] [--allow HOST]..."
+                );
                 return Ok(());
             }
             "-V" | "--version" => {
@@ -45,6 +53,22 @@ fn main() -> eframe::Result<()> {
         std::process::exit(2);
     }
 
+    let policy = if allow.is_empty() {
+        NetworkPolicy::Disabled
+    } else {
+        let mut domains = Vec::new();
+        for host in &allow {
+            match Domain::new(host) {
+                Some(domain) => domains.push(domain),
+                None => {
+                    eprintln!("invalid --allow domain: {host}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        NetworkPolicy::ExplicitAllow(domains)
+    };
+
     let memory = match open_memory(&db) {
         Ok(db) => db,
         Err(e) => {
@@ -52,7 +76,7 @@ fn main() -> eframe::Result<()> {
             std::process::exit(1);
         }
     };
-    let mut agent = Agent::new(NetworkPolicy::Disabled).with_memory(memory);
+    let mut agent = Agent::new(policy).with_memory(memory);
     if let (Some(tok), Some(weights)) = (tok, weights) {
         let tokenizer = Tokenizer::load(&tok).unwrap_or_else(|e| {
             eprintln!("tokenizer: {e:?}");
@@ -87,6 +111,20 @@ fn open_memory(path: &Path) -> Result<MemoryDb, millet_core::MemoryError> {
     }
 }
 
+fn net_label(policy: &NetworkPolicy) -> String {
+    match policy {
+        NetworkPolicy::Disabled => "disabled".into(),
+        NetworkPolicy::ExplicitAllow(domains) => format!(
+            "allow:{}",
+            domains
+                .iter()
+                .map(Domain::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
+}
+
 enum State {
     Thinking {
         agent: Agent<Thinking>,
@@ -101,14 +139,17 @@ enum State {
 struct App {
     state: Option<State>,
     db: PathBuf,
+    net: String,
     intent: String,
     command: String,
+    fetch_url: String,
     write_path: String,
     log: String,
 }
 
 impl App {
     fn new(agent: Agent<Thinking>, db: PathBuf) -> Self {
+        let net = net_label(agent.policy());
         Self {
             state: Some(State::Thinking {
                 agent,
@@ -116,8 +157,10 @@ impl App {
                 pending: None,
             }),
             db,
+            net,
             intent: String::new(),
             command: String::new(),
+            fetch_url: String::new(),
             write_path: String::new(),
             log: String::new(),
         }
@@ -151,7 +194,7 @@ impl eframe::App for App {
                 ui.separator();
                 ui.label(format!("db={}", self.db.display()));
                 ui.separator();
-                ui.label("net=disabled");
+                ui.label(format!("net={}", self.net));
                 ui.separator();
                 match self.state.as_ref() {
                     Some(State::Thinking { agent, draft, pending }) => {
@@ -208,6 +251,30 @@ impl App {
                     .desired_width(f32::INFINITY)
                     .hint_text("whoami"),
             );
+        });
+        ui.horizontal(|ui| {
+            ui.label("fetch url");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.fetch_url)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("https://docs.rs/"),
+            );
+            if ui.button("fetch").clicked() {
+                let url = self.fetch_url.clone();
+                if let Some(()) = self.with_thinking(|agent, _, _, log| match agent.fetch(&url) {
+                    Ok(resp) => {
+                        log.push_str(&format!(
+                            "\nfetch status={} type={:?} bytes={}",
+                            resp.status,
+                            resp.content_type,
+                            resp.body.len()
+                        ));
+                        log.push('\n');
+                        log.push_str(&String::from_utf8_lossy(&resp.body));
+                    }
+                    Err(e) => log.push_str(&format!("\nfetch error: {e:?}")),
+                }) {}
+            }
         });
         ui.horizontal(|ui| {
             if ui.button("observe").clicked() {

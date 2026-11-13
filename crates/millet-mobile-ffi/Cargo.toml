@@ -8,6 +8,15 @@ publish.workspace = true
 crate-type = ["lib", "cdylib", "staticlib"]
 name = "millet_mobile_ffi"
 
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+default = []
+bindgen = ["uniffi/cli"]
+
 [dependencies]
 millet-core.workspace = true
 uniffi = { version = "0.29", default-features = false }

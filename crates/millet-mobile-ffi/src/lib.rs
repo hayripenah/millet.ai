@@ -3,8 +3,8 @@
 uniffi::setup_scaffolding!();
 
 use millet_core::{
-    Access, Agent, AuditEntry, Execution, Feedback, Learned, MemoryDb, NetworkPolicy, Origin, Plan,
-    ReadOnlyCommand, Step, Thinking,
+    Access, Agent, AuditEntry, Domain, Execution, Feedback, Learned, MemoryDb, NetworkPolicy,
+    Origin, Plan, ReadOnlyCommand, Step, Thinking,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -98,10 +98,11 @@ pub struct MilletSession {
 #[uniffi::export]
 impl MilletSession {
     #[uniffi::constructor]
-    pub fn create(db_path: String) -> Result<std::sync::Arc<Self>, FfiError> {
+    pub fn create(db_path: String, allow_hosts: Vec<String>) -> Result<std::sync::Arc<Self>, FfiError> {
         let db = PathBuf::from(db_path);
         let memory = open_memory(&db).map_err(|e| FfiError::msg(format!("memory: {e:?}")))?;
-        let agent = Agent::new(NetworkPolicy::Disabled).with_memory(memory);
+        let policy = policy_from_hosts(&allow_hosts)?;
+        let agent = Agent::new(policy).with_memory(memory);
         Ok(std::sync::Arc::new(Self {
             db,
             state: Mutex::new(Some(State::Thinking {
@@ -133,7 +134,7 @@ impl MilletSession {
                 steps: 0,
                 audit: 0,
                 db_path: self.db.display().to_string(),
-                network: "disabled".into(),
+                network: net_label(agent.policy()),
             },
             State::Executing { agent } => StatusInfo {
                 mode: "execution".into(),
@@ -144,9 +145,28 @@ impl MilletSession {
                 steps: agent.plan().steps().len() as u32,
                 audit: agent.audit().entries().len() as u32,
                 db_path: self.db.display().to_string(),
-                network: "disabled".into(),
+                network: net_label(agent.policy()),
             },
         })
+    }
+
+    pub fn fetch(&self, url: String) -> Result<CommandOutput, FfiError> {
+        let mut guard = self.lock()?;
+        match guard.as_mut() {
+            Some(State::Thinking { agent, .. }) => {
+                let resp = agent
+                    .fetch(&url)
+                    .map_err(|e| FfiError::msg(format!("fetch: {e:?}")))?;
+                Ok(CommandOutput {
+                    exit_code: Some(i32::from(resp.status)),
+                    stdout: String::from_utf8_lossy(&resp.body).into_owned(),
+                    stderr: resp.content_type.unwrap_or_default(),
+                    timed_out: false,
+                    command: resp.url,
+                })
+            }
+            _ => Err(FfiError::msg("fetch requires thinking mode")),
+        }
     }
 
     pub fn observe(&self, command: String) -> Result<CommandOutput, FfiError> {
@@ -384,6 +404,32 @@ fn open_memory(path: &Path) -> Result<MemoryDb, millet_core::MemoryError> {
     }
 }
 
+fn policy_from_hosts(hosts: &[String]) -> Result<NetworkPolicy, FfiError> {
+    if hosts.is_empty() {
+        return Ok(NetworkPolicy::Disabled);
+    }
+    let mut domains = Vec::with_capacity(hosts.len());
+    for host in hosts {
+        let domain = Domain::new(host).ok_or_else(|| FfiError::msg(format!("bad host: {host}")))?;
+        domains.push(domain);
+    }
+    Ok(NetworkPolicy::ExplicitAllow(domains))
+}
+
+fn net_label(policy: &NetworkPolicy) -> String {
+    match policy {
+        NetworkPolicy::Disabled => "disabled".into(),
+        NetworkPolicy::ExplicitAllow(domains) => format!(
+            "allow:{}",
+            domains
+                .iter()
+                .map(Domain::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
+}
+
 fn plan_info(plan: &Plan) -> PlanInfo {
     PlanInfo {
         origin: match plan.origin() {
@@ -452,13 +498,30 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);
-        let session = MilletSession::create(path.display().to_string()).unwrap();
+        let session = MilletSession::create(path.display().to_string(), Vec::new()).unwrap();
         let out = session.observe("whoami".into()).unwrap();
         assert_eq!(out.exit_code, Some(0));
         assert!(!out.stdout.is_empty());
         let st = session.status().unwrap();
         assert_eq!(st.mode, "thinking");
         assert_eq!(st.network, "disabled");
+        assert!(matches!(
+            session.fetch("http://example.com/".into()).unwrap_err(),
+            FfiError::Message { .. }
+        ));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn allowlisted_session_reports_network() {
+        let path = std::env::temp_dir().join(format!(
+            "millet-ffi-allow-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let session =
+            MilletSession::create(path.display().to_string(), vec!["docs.rs".into()]).unwrap();
+        assert_eq!(session.status().unwrap().network, "allow:docs.rs");
         let _ = std::fs::remove_file(&path);
     }
 }
