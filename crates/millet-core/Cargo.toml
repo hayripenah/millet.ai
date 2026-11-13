@@ -9,3 +9,6 @@ millet-tokenizer.workspace = true
 millet-nn.workspace = true
 millet-memory.workspace = true
 millet-sandbox.workspace = true
+
+[dev-dependencies]
+millet-tensor.workspace = true

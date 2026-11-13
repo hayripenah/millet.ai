@@ -1,9 +1,20 @@
 #![forbid(unsafe_code)]
 
 mod agent;
+mod audit;
+mod learn;
+mod plan;
 mod policy;
+mod slm;
+#[cfg(test)]
+mod tests;
 
-pub use agent::{
-    Agent, ApprovalToken, AuditEntry, AuditLog, Execution, Mode, Plan, Step, Thinking,
-};
+pub use agent::{Agent, Conclusion, Execution, Mode, Thinking};
+pub use audit::{AuditEntry, AuditLog, RollbackReport, Snapshot};
+pub use learn::Learned;
+pub use millet_memory::{Feedback, MemoryDb, MemoryError};
+pub use millet_nn::{MicroSsmLm, ModelError};
+pub use millet_sandbox::{Isolation, Limits, Output, ReadOnlyCommand, SandboxError};
+pub use millet_tokenizer::Tokenizer;
+pub use plan::{Access, ApprovalToken, Origin, Plan, Step};
 pub use policy::{Domain, NetworkPolicy};
