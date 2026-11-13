@@ -177,6 +177,47 @@ mod tests {
         assert!(matches!(result, Err(SandboxError::IsolationUnavailable)));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn write_within_allows_root_and_blocks_outside() {
+        let root = std::env::temp_dir().join(format!("millet-sandbox-win-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let inside = root.join("in.txt");
+        let outside = std::env::temp_dir().join(format!("millet-sandbox-win-out-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&outside);
+
+        let fs = FsAccess::WriteWithin(vec![root.clone()]);
+        let allowed = write_attempt(fs.clone(), &inside);
+        assert!(allowed.isolation.fs, "write-within should report OS fs isolation");
+        assert!(inside.exists(), "write inside labeled root should succeed");
+
+        let blocked = write_attempt(fs, &outside);
+        assert!(
+            !outside.exists() || blocked.exit_code != Some(0),
+            "write outside root should fail under low integrity"
+        );
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_within_missing_root_fails_closed() {
+        let missing = std::env::temp_dir().join(format!(
+            "millet-sandbox-missing-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&missing);
+        let policy = Policy {
+            fs: FsAccess::WriteWithin(vec![missing]),
+            network: true,
+            strict: false,
+            limits: Limits::default(),
+        };
+        let result = run(&shell("ver"), &policy);
+        assert!(result.is_err());
+    }
+
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn write_roots_confine_writes() {

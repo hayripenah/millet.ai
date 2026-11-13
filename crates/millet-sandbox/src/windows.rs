@@ -25,6 +25,9 @@ const WAIT_OBJECT_0: u32 = 0;
 const WAIT_TIMEOUT: u32 = 0x102;
 const JOB_EXTENDED_LIMIT_INFORMATION: u32 = 9;
 const JOB_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+const LABEL_SECURITY_INFORMATION: u32 = 0x0000_0010;
+const SE_FILE_OBJECT: u32 = 1;
+const SDDL_REVISION_1: u32 = 1;
 
 #[repr(C)]
 struct SecurityAttributes {
@@ -149,6 +152,38 @@ unsafe extern "system" {
         new_token: *mut RawHandle,
     ) -> i32;
     fn SetTokenInformation(token: RawHandle, class: u32, info: *const c_void, len: u32) -> i32;
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl: *const u16,
+        revision: u32,
+        sd: *mut *mut c_void,
+        size: *mut u32,
+    ) -> i32;
+    fn GetSecurityDescriptorSacl(
+        sd: *mut c_void,
+        present: *mut i32,
+        sacl: *mut *mut c_void,
+        defaulted: *mut i32,
+    ) -> i32;
+    fn GetNamedSecurityInfoW(
+        path: *const u16,
+        object_type: u32,
+        info: u32,
+        owner: *mut *mut c_void,
+        group: *mut *mut c_void,
+        dacl: *mut *mut c_void,
+        sacl: *mut *mut c_void,
+        sd: *mut *mut c_void,
+    ) -> u32;
+    fn SetNamedSecurityInfoW(
+        path: *mut u16,
+        object_type: u32,
+        info: u32,
+        owner: *mut c_void,
+        group: *mut c_void,
+        dacl: *mut c_void,
+        sacl: *mut c_void,
+    ) -> u32;
+    fn LocalFree(mem: *mut c_void) -> *mut c_void;
     fn CreateProcessAsUserW(
         token: RawHandle,
         application: *const u16,
@@ -179,7 +214,11 @@ pub(crate) fn system_directory() -> Option<PathBuf> {
     (len > 0 && len < buf.len()).then(|| PathBuf::from(OsString::from_wide(&buf[..len])))
 }
 
-// ReadOnly => low integrity (no write-up to normal user files) with privileges stripped.
+fn confined(fs: &FsAccess) -> bool {
+    !matches!(fs, FsAccess::Unrestricted)
+}
+
+// Confined modes => low integrity + stripped privileges; WriteWithin roots are labeled Low so the child can write only there.
 fn token(fs: &FsAccess) -> io::Result<OwnedHandle> {
     let mut raw = null_mut();
     // SAFETY: the out-pointer is valid and the current-process pseudo handle needs no cleanup.
@@ -187,10 +226,10 @@ fn token(fs: &FsAccess) -> io::Result<OwnedHandle> {
     // SAFETY: OpenProcessToken succeeded, so raw is a handle we exclusively own.
     let process_token = unsafe { OwnedHandle::from_raw_handle(raw) };
 
-    let flags = if *fs == FsAccess::Unrestricted {
-        0
-    } else {
+    let flags = if confined(fs) {
         DISABLE_MAX_PRIVILEGE
+    } else {
+        0
     };
     let mut raw = null_mut();
     // SAFETY: the source token is valid; empty SID/privilege lists are passed as null with count 0.
@@ -200,7 +239,7 @@ fn token(fs: &FsAccess) -> io::Result<OwnedHandle> {
     // SAFETY: CreateRestrictedToken succeeded, so raw is a handle we exclusively own.
     let token = unsafe { OwnedHandle::from_raw_handle(raw) };
 
-    if *fs == FsAccess::ReadOnly {
+    if confined(fs) {
         let mut label = MandatoryLabel {
             sid: null(),
             attributes: SE_GROUP_INTEGRITY,
@@ -223,6 +262,130 @@ fn token(fs: &FsAccess) -> io::Result<OwnedHandle> {
         })?;
     }
     Ok(token)
+}
+
+struct LabeledRoot {
+    path: Vec<u16>,
+    previous: *mut c_void,
+}
+
+impl Drop for LabeledRoot {
+    fn drop(&mut self) {
+        if self.previous.is_null() {
+            return;
+        }
+        let mut present = 0i32;
+        let mut sacl = null_mut();
+        let mut defaulted = 0i32;
+        // SAFETY: previous is a LocalAlloc'd SD from GetNamedSecurityInfoW.
+        let ok = unsafe {
+            GetSecurityDescriptorSacl(self.previous, &mut present, &mut sacl, &mut defaulted) != 0
+                && SetNamedSecurityInfoW(
+                    self.path.as_mut_ptr(),
+                    SE_FILE_OBJECT,
+                    LABEL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    if present != 0 { sacl } else { null_mut() },
+                ) == 0
+        };
+        let _ = ok;
+        // SAFETY: previous was allocated by the Win32 security APIs.
+        unsafe {
+            LocalFree(self.previous);
+        }
+        self.previous = null_mut();
+    }
+}
+
+// Temporarily marks WriteWithin roots as Low so a Low-IL child can write them; restores labels on drop.
+fn label_write_roots(roots: &[PathBuf]) -> io::Result<Vec<LabeledRoot>> {
+    let sddl: Vec<u16> = OsStr::new("S:(ML;;NW;;;LW)")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut low_sd = null_mut();
+    // SAFETY: sddl is NUL-terminated; low_sd receives a LocalAlloc'd descriptor.
+    check(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut low_sd,
+            null_mut(),
+        )
+    })?;
+    let mut present = 0i32;
+    let mut low_sacl = null_mut();
+    let mut defaulted = 0i32;
+    // SAFETY: low_sd is valid until LocalFree below; out-pointers are writable locals.
+    let sacl_ok = unsafe {
+        GetSecurityDescriptorSacl(low_sd, &mut present, &mut low_sacl, &mut defaulted)
+    };
+    if sacl_ok == 0 || present == 0 || low_sacl.is_null() {
+        unsafe {
+            LocalFree(low_sd);
+        }
+        return Err(io::Error::other("low integrity sacl missing"));
+    }
+
+    let mut labeled = Vec::with_capacity(roots.len());
+    for root in roots {
+        if !root.exists() {
+            unsafe {
+                LocalFree(low_sd);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("write root missing: {}", root.display()),
+            ));
+        }
+        let mut path: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut previous = null_mut();
+        // SAFETY: path is NUL-terminated; previous receives an owned security descriptor.
+        let rc = unsafe {
+            GetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut previous,
+            )
+        };
+        if rc != 0 {
+            unsafe {
+                LocalFree(low_sd);
+            }
+            return Err(io::Error::from_raw_os_error(rc as i32));
+        }
+        // SAFETY: path is mutable NUL-terminated; low_sacl aliases low_sd for this call only.
+        let rc = unsafe {
+            SetNamedSecurityInfoW(
+                path.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                low_sacl,
+            )
+        };
+        if rc != 0 {
+            unsafe {
+                LocalFree(previous);
+                LocalFree(low_sd);
+            }
+            return Err(io::Error::from_raw_os_error(rc as i32));
+        }
+        labeled.push(LabeledRoot { path, previous });
+    }
+    unsafe {
+        LocalFree(low_sd);
+    }
+    Ok(labeled)
 }
 
 fn pipe() -> io::Result<(File, OwnedHandle)> {
@@ -350,10 +513,18 @@ fn job(process: &OwnedHandle) -> Option<OwnedHandle> {
 }
 
 pub(crate) fn spawn(program: &Path, args: &[String], policy: &Policy) -> Result<Output, SandboxError> {
+    let write_labels = match &policy.fs {
+        FsAccess::WriteWithin(roots) => Some(label_write_roots(roots)?),
+        _ => None,
+    };
     let isolation = policy.enforce(Isolation {
-        fs: policy.fs == FsAccess::ReadOnly,
+        fs: match &policy.fs {
+            FsAccess::ReadOnly => true,
+            FsAccess::WriteWithin(_) => write_labels.is_some(),
+            FsAccess::Unrestricted => false,
+        },
         network: false,
-        privileges: policy.fs != FsAccess::Unrestricted,
+        privileges: confined(&policy.fs),
     })?;
     let token = token(&policy.fs)?;
 
@@ -438,6 +609,7 @@ pub(crate) fn spawn(program: &Path, args: &[String], policy: &Policy) -> Result<
     drop(job);
 
     let (out, err) = (out.finish(), err.finish());
+    drop(write_labels);
     Ok(Output {
         exit_code: if timed_out { None } else { Some(code as i32) },
         stdout: out.bytes,

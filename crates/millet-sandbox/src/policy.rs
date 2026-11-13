@@ -44,9 +44,11 @@ impl Policy {
 
     #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     pub(crate) fn enforce(&self, got: Isolation) -> Result<Isolation, SandboxError> {
-        let missing =
-            (self.fs != FsAccess::Unrestricted && !got.fs) || (!self.network && !got.network);
-        if self.strict && missing {
+        // Network fail-closed applies to ReadOnly observe paths; WriteWithin fails closed on fs only.
+        let missing_fs = self.fs != FsAccess::Unrestricted && !got.fs;
+        let missing_net =
+            !self.network && !got.network && matches!(self.fs, FsAccess::ReadOnly);
+        if self.strict && (missing_fs || missing_net) {
             Err(SandboxError::IsolationUnavailable)
         } else {
             Ok(got)

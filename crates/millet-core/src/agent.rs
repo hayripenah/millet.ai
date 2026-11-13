@@ -195,10 +195,12 @@ impl Agent<Execution> {
             Access::Unconfined => (FsAccess::Unrestricted, Vec::new()),
         };
         // Commands never get network access; NetworkPolicy only governs the agent's own fetches.
+        // Fail closed when WriteWithin cannot be OS-enforced (Windows labels / Linux Landlock).
+        let strict = matches!(fs, FsAccess::WriteWithin(_));
         let policy = Policy {
             fs,
             network: false,
-            strict: false,
+            strict,
             limits: self.shared.limits,
         };
         let result = CommandSpec::parse(step.command())
