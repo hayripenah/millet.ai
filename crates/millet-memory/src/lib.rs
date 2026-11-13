@@ -16,8 +16,14 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp_db() -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let mut p = std::env::temp_dir();
-        p.push(format!("millet-mem-{}.db", std::process::id()));
+        p.push(format!(
+            "millet-mem-{}-{}.db",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         p
     }
 
@@ -54,6 +60,28 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name, "list_tmp");
         assert_eq!(db.episodes().len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn episode_eviction_keeps_newest() {
+        let path = temp_db();
+        let _ = std::fs::remove_file(&path);
+        let mut db = MemoryDb::create(&path).unwrap();
+        for i in 0..5 {
+            db.put_episode(Episode {
+                id: i + 1,
+                command: format!("cmd-{i}"),
+                exit_code: 0,
+                feedback: Feedback::None,
+                embedding: quantize_f32(&[0.1, 0.2, 0.3, 0.4], 4).unwrap(),
+            })
+            .unwrap();
+        }
+        db.evict_episodes(2).unwrap();
+        assert_eq!(db.episodes().len(), 2);
+        assert_eq!(db.episodes()[0].id, 4);
+        assert_eq!(db.episodes()[1].id, 5);
         let _ = std::fs::remove_file(&path);
     }
 }

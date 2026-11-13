@@ -87,6 +87,16 @@ impl MemoryDb {
         Ok(())
     }
 
+    pub fn evict_episodes(&mut self, keep: usize) -> Result<(), MemoryError> {
+        self.ensure_writable()?;
+        if self.episodes.len() > keep {
+            let drop_n = self.episodes.len() - keep;
+            self.episodes.drain(0..drop_n);
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
     pub fn put_crystal(&mut self, crystal: SkillCrystal) -> Result<(), MemoryError> {
         self.ensure_writable()?;
         if let Some(existing) = self.crystals.iter_mut().find(|c| c.id == crystal.id) {

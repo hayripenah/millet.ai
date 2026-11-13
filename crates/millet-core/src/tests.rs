@@ -101,25 +101,27 @@ fn learning_loop_crystallizes_and_adapts() {
     let mut agent = done.agent;
     assert_eq!(agent.memory().unwrap().episodes().len(), 2);
 
-    for _ in 0..2 {
-        let plan = agent.plan("greet xyz twice", &[("word", "xyz")]).unwrap().expect("crystal recall");
-        assert_eq!(plan.origin(), Origin::Crystal(id));
-        assert_eq!(plan.tokens(), 0);
-        assert_eq!(plan.steps().len(), 2);
-        assert_eq!(plan.steps()[0].command(), shell("echo xyz"));
-        let mut exec = approve(agent, plan);
-        assert!(exec.run());
-        let done = exec.conclude(Feedback::Negative);
-        assert_eq!(done.learned.unwrap(), Learned::Penalized(id));
-        agent = done.agent;
-    }
+    let plan = agent
+        .plan("greet xyz twice", &[("word", "xyz")])
+        .unwrap()
+        .expect("crystal recall");
+    assert_eq!(plan.origin(), Origin::Crystal(id));
+    assert_eq!(plan.tokens(), 0);
+    assert_eq!(plan.steps().len(), 2);
+    assert_eq!(plan.steps()[0].command(), shell("echo xyz"));
+    let mut exec = approve(agent, plan);
+    assert!(exec.run());
+    let done = exec.conclude(Feedback::Negative);
+    assert_eq!(done.learned.unwrap(), Learned::Penalized(id));
+    agent = done.agent;
+    assert_eq!(agent.memory().unwrap().crystals()[0].success_count, 0);
     assert!(agent.plan("greet xyz twice", &[("word", "xyz")]).unwrap().is_none());
     assert_eq!(agent.tokens_used(), 0);
 
     drop(agent);
     let db = MemoryDb::open(&path).unwrap();
     assert_eq!(db.crystals().len(), 1);
-    assert_eq!(db.episodes().len(), 6);
+    assert_eq!(db.episodes().len(), 4);
     drop(db);
     let _ = fs::remove_file(&path);
 }

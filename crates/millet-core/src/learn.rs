@@ -8,6 +8,7 @@ const DIM: usize = 64;
 const RECALL_THRESHOLD: f32 = 0.85;
 const ADAPT_RATE: f32 = 0.1;
 const EPISODE_CAP: usize = 4096;
+const RECALL_CANDIDATES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Learned {
@@ -85,15 +86,26 @@ fn quantize(mut v: [f32; DIM], unit: bool) -> QuantVec {
     })
 }
 
-// Bandit-style score update: the crystal's magnitude along the context is its confidence (capped at 1).
-fn nudge(current: &QuantVec, context: &QuantVec, rate: f32) -> Option<QuantVec> {
+fn dot(a: &[f32; DIM], b: &[f32; DIM]) -> f32 {
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
+// Rank-1 / contextual bandit: e ← Π_{||e||≤1}(e + η (y − e·c) c).
+fn rank1_adapt(current: &QuantVec, context: &QuantVec, success: bool) -> Option<QuantVec> {
     if current.dim() != DIM || context.dim() != DIM {
         return None;
     }
-    let (current, context) = (current.dequantize(), context.dequantize());
+    let e = current.dequantize();
+    let c = context.dequantize();
+    let mut e_arr = [0f32; DIM];
+    let mut c_arr = [0f32; DIM];
+    e_arr.copy_from_slice(&e[..DIM]);
+    c_arr.copy_from_slice(&c[..DIM]);
+    let y = if success { 1.0 } else { -1.0 };
+    let err = y - dot(&e_arr, &c_arr);
     let mut v = [0f32; DIM];
     for i in 0..DIM {
-        v[i] = current[i] + rate * context[i];
+        v[i] = e_arr[i] + ADAPT_RATE * err * c_arr[i];
     }
     Some(quantize(v, false))
 }
@@ -171,25 +183,37 @@ fn instantiate(crystal: &SkillCrystal, intent: &Intent) -> Option<Vec<Step>> {
 }
 
 pub(crate) fn recall(db: &MemoryDb, intent: &Intent) -> Option<(u64, Vec<Step>)> {
-    let hit = db.search_crystals(&intent.embedding(), 1).ok()?.into_iter().next()?;
-    if hit.score < RECALL_THRESHOLD {
-        return None;
+    let hits = db
+        .search_crystals(&intent.embedding(), RECALL_CANDIDATES)
+        .ok()?;
+    for hit in hits {
+        if hit.score < RECALL_THRESHOLD {
+            continue;
+        }
+        let crystal = db.crystals().iter().find(|crystal| crystal.id == hit.id)?;
+        // Retired crystals (success_count==0 after penalties) stay stored but are not recalled.
+        if crystal.success_count == 0 {
+            continue;
+        }
+        if let Some(steps) = instantiate(crystal, intent) {
+            return Some((hit.id, steps));
+        }
     }
-    let crystal = db.crystals().iter().find(|crystal| crystal.id == hit.id)?;
-    Some((hit.id, instantiate(crystal, intent)?))
+    None
 }
 
 fn adapt(db: &mut MemoryDb, id: u64, intent: &Intent, success: bool) -> Result<Learned, MemoryError> {
     let Some(mut crystal) = db.crystals().iter().find(|crystal| crystal.id == id).cloned() else {
         return Ok(Learned::Nothing);
     };
-    let rate = if success { ADAPT_RATE } else { -ADAPT_RATE };
-    let Some(embedding) = nudge(&crystal.embedding, &intent.embedding(), rate) else {
+    let Some(embedding) = rank1_adapt(&crystal.embedding, &intent.embedding(), success) else {
         return Ok(Learned::Nothing);
     };
     crystal.embedding = embedding;
     if success {
         crystal.success_count = crystal.success_count.saturating_add(1);
+    } else {
+        crystal.success_count = crystal.success_count.saturating_sub(1);
     }
     db.put_crystal(crystal)?;
     Ok(if success {
@@ -228,7 +252,7 @@ pub(crate) fn record(
     let mut next_id = db.episodes().iter().map(|episode| episode.id).max().map_or(1, |id| id + 1);
     for entry in audit.entries() {
         if db.episodes().len() >= EPISODE_CAP {
-            break;
+            db.evict_episodes(EPISODE_CAP.saturating_sub(1))?;
         }
         db.put_episode(Episode {
             id: next_id,
@@ -252,4 +276,29 @@ pub(crate) fn record(
     };
     db.flush()?;
     Ok(learned)
+}
+
+#[cfg(test)]
+mod unit {
+    use super::*;
+
+    #[test]
+    fn rank1_moves_toward_context_on_success() {
+        let ctx = embed("hello world task");
+        let base = embed("other topic");
+        let adapted = rank1_adapt(&base, &ctx, true).unwrap();
+        let before = base.dot(&ctx).unwrap();
+        let after = adapted.dot(&ctx).unwrap();
+        assert!(after >= before - 1e-3);
+    }
+
+    #[test]
+    fn rank1_moves_away_on_failure() {
+        let ctx = embed("hello world task");
+        let base = embed("hello world task");
+        let adapted = rank1_adapt(&base, &ctx, false).unwrap();
+        let before = base.dot(&ctx).unwrap();
+        let after = adapted.dot(&ctx).unwrap();
+        assert!(after <= before + 1e-3);
+    }
 }
