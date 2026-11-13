@@ -23,3 +23,7 @@ path = "memory_cycle.rs"
 [[test]]
 name = "binary_budget"
 path = "binary_budget.rs"
+
+[[test]]
+name = "ram_budget"
+path = "ram_budget.rs"
