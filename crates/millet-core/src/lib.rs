@@ -2,6 +2,7 @@
 
 mod agent;
 mod audit;
+mod fetch;
 mod learn;
 mod plan;
 mod policy;
@@ -11,6 +12,7 @@ mod tests;
 
 pub use agent::{Agent, Conclusion, Execution, Mode, Thinking};
 pub use audit::{AuditEntry, AuditLog, RollbackReport, Snapshot};
+pub use fetch::{FetchError, FetchResponse};
 pub use learn::Learned;
 pub use millet_memory::{Feedback, MemoryDb, MemoryError};
 pub use millet_nn::{MicroSsmLm, ModelConfig, ModelError};

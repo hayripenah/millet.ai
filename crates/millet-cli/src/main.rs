@@ -4,8 +4,9 @@ mod args;
 
 use args::{Command, InitSlmArgs, ReplArgs};
 use millet_core::{
-    train_bpe, Access, Agent, AuditEntry, Execution, Feedback, Learned, MemoryDb, MicroSsmLm,
-    ModelConfig, NetworkPolicy, Origin, Plan, ReadOnlyCommand, Step, Thinking, Tokenizer,
+    train_bpe, Access, Agent, AuditEntry, Domain, Execution, Feedback, Learned, MemoryDb,
+    MicroSsmLm, ModelConfig, NetworkPolicy, Origin, Plan, ReadOnlyCommand, Step, Thinking,
+    Tokenizer,
 };
 use std::env;
 use std::fs;
@@ -34,9 +35,9 @@ fn run() -> Result<(), ExitCode> {
 fn run_repl(args: ReplArgs) -> Result<(), ExitCode> {
     if args.help {
         println!(
-            "usage: millet [--db PATH] [--tok PATH --weights PATH] [-h|--help] [-V|--version]\n\
+            "usage: millet [--db PATH] [--tok PATH --weights PATH] [--allow HOST]... [-h|--help] [-V|--version]\n\
              millet init-slm [--out DIR] [--vocab N] [--d-model N] [--n-layer N]\n\
-             interactive REPL; network disabled by default"
+             REPL; network disabled unless --allow"
         );
         return Ok(());
     }
@@ -45,11 +46,36 @@ fn run_repl(args: ReplArgs) -> Result<(), ExitCode> {
         return Ok(());
     }
 
+    let policy = if args.allow.is_empty() {
+        NetworkPolicy::Disabled
+    } else {
+        let mut domains = Vec::new();
+        for host in &args.allow {
+            let domain = Domain::new(host).ok_or_else(|| {
+                eprintln!("invalid --allow domain: {host}");
+                ExitCode::from(2)
+            })?;
+            domains.push(domain);
+        }
+        NetworkPolicy::ExplicitAllow(domains)
+    };
+    let net = match &policy {
+        NetworkPolicy::Disabled => "disabled".to_owned(),
+        NetworkPolicy::ExplicitAllow(domains) => format!(
+            "allow:{}",
+            domains
+                .iter()
+                .map(Domain::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    };
+
     let memory = open_memory(&args.db).map_err(|e| {
         eprintln!("memory: {e:?}");
         ExitCode::from(1)
     })?;
-    let mut agent = Agent::new(NetworkPolicy::Disabled).with_memory(memory);
+    let mut agent = Agent::new(policy).with_memory(memory);
     let mut slm = "off";
     if let (Some(tok), Some(weights)) = (&args.tok, &args.weights) {
         let tokenizer = Tokenizer::load(tok).map_err(|e| {
@@ -68,7 +94,7 @@ fn run_repl(args: ReplArgs) -> Result<(), ExitCode> {
         slm = "on";
     }
     println!(
-        "millet {}  db={}  net=disabled  slm={slm}",
+        "millet {}  db={}  net={net}  slm={slm}",
         env!("CARGO_PKG_VERSION"),
         args.db.display()
     );
@@ -198,7 +224,7 @@ impl Repl {
             "q" | "quit" | "exit" => return true,
             "help" | "?" => {
                 println!(
-                    "thinking: status observe add write raw clear show propose plan approve quit\n\
+                    "thinking: status observe fetch add write raw clear show propose plan approve quit\n\
                      execution: status show step run rollback done[+|-|0] quit"
                 );
                 return false;
@@ -214,13 +240,45 @@ impl Repl {
             }) => {
                 match cmd {
                     "status" => {
+                        let net = match agent.policy() {
+                            NetworkPolicy::Disabled => "disabled".to_owned(),
+                            NetworkPolicy::ExplicitAllow(domains) => format!(
+                                "allow:{}",
+                                domains
+                                    .iter()
+                                    .map(Domain::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            ),
+                        };
                         println!(
-                            "mode=thinking  tokens={}  crystals={}  draft={}  pending={}",
+                            "mode=thinking  net={net}  tokens={}  crystals={}  draft={}  pending={}",
                             agent.tokens_used(),
                             agent.memory().map(|m| m.crystals().len()).unwrap_or(0),
                             draft.len(),
                             pending.is_some()
                         );
+                    }
+                    "fetch" => {
+                        if rest.is_empty() {
+                            println!("usage: fetch <url>");
+                        } else {
+                            match agent.fetch(rest) {
+                                Ok(resp) => {
+                                    println!(
+                                        "status={} type={:?} bytes={}",
+                                        resp.status,
+                                        resp.content_type,
+                                        resp.body.len()
+                                    );
+                                    print!("{}", String::from_utf8_lossy(&resp.body));
+                                    if !resp.body.ends_with(b"\n") {
+                                        println!();
+                                    }
+                                }
+                                Err(e) => println!("fetch error: {e:?}"),
+                            }
+                        }
                     }
                     "observe" => {
                         if rest.is_empty() {

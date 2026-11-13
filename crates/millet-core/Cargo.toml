@@ -9,6 +9,7 @@ millet-tokenizer.workspace = true
 millet-nn.workspace = true
 millet-memory.workspace = true
 millet-sandbox.workspace = true
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
 millet-tensor.workspace = true

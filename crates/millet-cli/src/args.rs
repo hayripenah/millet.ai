@@ -9,6 +9,7 @@ pub struct ReplArgs {
     pub db: PathBuf,
     pub tok: Option<PathBuf>,
     pub weights: Option<PathBuf>,
+    pub allow: Vec<String>,
     pub help: bool,
     pub version: bool,
 }
@@ -38,6 +39,7 @@ impl ReplArgs {
         let mut db = PathBuf::from("millet.db");
         let mut tok = None;
         let mut weights = None;
+        let mut allow = Vec::new();
         let mut help = false;
         let mut version = false;
         while let Some(arg) = iter.next() {
@@ -55,6 +57,9 @@ impl ReplArgs {
                         iter.next().ok_or("missing path after --weights")?,
                     ));
                 }
+                "--allow" => {
+                    allow.push(iter.next().ok_or("missing domain after --allow")?);
+                }
                 other if other.starts_with('-') => return Err(format!("unknown flag: {other}")),
                 other => return Err(format!("unexpected argument: {other}")),
             }
@@ -66,6 +71,7 @@ impl ReplArgs {
             db,
             tok,
             weights,
+            allow,
             help,
             version,
         })

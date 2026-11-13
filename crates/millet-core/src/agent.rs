@@ -1,4 +1,5 @@
 use crate::audit::{AuditEntry, AuditLog, RollbackReport, Snapshot};
+use crate::fetch::{self, FetchError, FetchResponse};
 use crate::learn::{self, Intent, Learned};
 use crate::plan::{Access, ApprovalToken, Origin, Plan, Step};
 use crate::policy::NetworkPolicy;
@@ -98,6 +99,11 @@ impl Agent<Thinking> {
 
     pub fn observe(&self, command: &ReadOnlyCommand) -> Result<Output, SandboxError> {
         millet_sandbox::run_read_only(command, self.shared.limits)
+    }
+
+    // Read-only GET for ExplicitAllow hosts only; sandbox commands never receive network.
+    pub fn fetch(&self, url: &str) -> Result<FetchResponse, FetchError> {
+        fetch::fetch(&self.shared.policy, url, self.shared.limits)
     }
 
     // Layer 1 (crystal recall, 0 tokens) first; Layer 2 (micro-SLM draft) only on a miss.
