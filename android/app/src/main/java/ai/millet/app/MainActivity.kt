@@ -23,11 +23,13 @@ class MainActivity : AppCompatActivity() {
         command = findViewById(R.id.command)
 
         val db = filesDir.resolve("millet.db").absolutePath
-        session = MilletSession.create(db, emptyList())
-        append("session ${session.version()} db=$db")
+        val allow = intent.getStringArrayListExtra(EXTRA_ALLOW_HOSTS)?.toList().orEmpty()
+        session = MilletSession.create(db, allow)
+        append("session ${session.version()} db=$db allow=$allow")
         refreshStatus()
 
         findViewById<Button>(R.id.observe).setOnClickListener { observe() }
+        findViewById<Button>(R.id.fetch).setOnClickListener { fetch() }
         findViewById<Button>(R.id.add).setOnClickListener { add() }
         findViewById<Button>(R.id.propose).setOnClickListener { propose() }
         findViewById<Button>(R.id.approve).setOnClickListener { approve() }
@@ -45,6 +47,14 @@ class MainActivity : AppCompatActivity() {
         refreshStatus()
     }
 
+    private fun fetch() {
+        runCatching {
+            val out = session.fetch(command.text.toString())
+            append("fetch status=${out.exitCode} type=${out.stderr} url=${out.command}\n${out.stdout}")
+        }.onFailure { append("fetch: ${it.message}") }
+        refreshStatus()
+    }
+
     private fun add() {
         runCatching {
             val n = session.add(command.text.toString())
@@ -55,8 +65,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun propose() {
         runCatching {
-            val intent = command.text.toString().ifBlank { null }
-            val plan = session.propose(intent)
+            val intentText = command.text.toString().ifBlank { null }
+            val plan = session.propose(intentText)
             append("pending origin=${plan.origin} steps=${plan.steps.size}")
             plan.steps.forEach { append("  [${it.index}] (${it.access}) ${it.command}") }
         }.onFailure { append("propose: ${it.message}") }
@@ -101,5 +111,9 @@ class MainActivity : AppCompatActivity() {
             logView.append("\n")
         }
         logView.append(line)
+    }
+
+    companion object {
+        const val EXTRA_ALLOW_HOSTS = "ai.millet.app.ALLOW_HOSTS"
     }
 }
