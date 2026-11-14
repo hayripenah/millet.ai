@@ -74,13 +74,7 @@ pub fn fetch(policy: &NetworkPolicy, url: &str, limits: Limits) -> Result<FetchR
             let Some(loc) = header_value(&response.headers, "location") else {
                 return Ok(response.into_public(current));
             };
-            let next = resolve_redirect(&current, &parts, &loc)?;
-            let next_host = parse_url(&next)?.host;
-            let next_domain = Domain::new(&next_host).ok_or(FetchError::BadUrl)?;
-            if !policy.allows(&next_domain) {
-                return Err(FetchError::RedirectDenied { host: next_host });
-            }
-            current = next;
+            current = validate_redirect(&parts, &current, &loc, policy)?;
             continue;
         }
         return Ok(response.into_public(current));
@@ -303,6 +297,28 @@ fn resolve_redirect(current: &str, parts: &UrlParts, location: &str) -> Result<S
     Ok(format!("{base}/{loc}"))
 }
 
+fn validate_redirect(
+    from: &UrlParts,
+    current: &str,
+    location: &str,
+    policy: &NetworkPolicy,
+) -> Result<String, FetchError> {
+    let next = resolve_redirect(current, from, location)?;
+    let next_parts = parse_url(&next)?;
+    if from.scheme == Scheme::Https && next_parts.scheme == Scheme::Http {
+        return Err(FetchError::RedirectDenied {
+            host: next_parts.host,
+        });
+    }
+    let next_domain = Domain::new(&next_parts.host).ok_or(FetchError::BadUrl)?;
+    if !policy.allows(&next_domain) {
+        return Err(FetchError::RedirectDenied {
+            host: next_parts.host,
+        });
+    }
+    Ok(next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,5 +389,31 @@ mod tests {
         let url = format!("http://127.0.0.1:{}/go", addr.port());
         let err = fetch(&policy_allow("127.0.0.1"), &url, Limits::default()).unwrap_err();
         assert!(matches!(err, FetchError::RedirectDenied { .. }));
+    }
+
+    #[test]
+    fn https_to_http_redirect_is_denied() {
+        let from = parse_url("https://docs.rs/crate").unwrap();
+        let err = validate_redirect(
+            &from,
+            "https://docs.rs/crate",
+            "http://docs.rs/crate",
+            &policy_allow("docs.rs"),
+        )
+        .unwrap_err();
+        assert!(matches!(err, FetchError::RedirectDenied { .. }));
+    }
+
+    #[test]
+    fn redirect_to_allowed_subdomain_is_permitted() {
+        let from = parse_url("https://docs.rs/").unwrap();
+        let next = validate_redirect(
+            &from,
+            "https://docs.rs/",
+            "https://static.docs.rs/pkg",
+            &policy_allow("docs.rs"),
+        )
+        .unwrap();
+        assert_eq!(next, "https://static.docs.rs/pkg");
     }
 }
