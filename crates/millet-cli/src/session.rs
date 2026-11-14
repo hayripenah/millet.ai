@@ -109,7 +109,7 @@ impl Session {
             "q" | "quit" | "exit" => return true,
             "help" | "?" => {
                 self.emit(
-                    "thinking: status observe fetch add write raw clear show propose plan approve quit",
+                    "thinking: status observe fetch allow deny add write raw clear show propose plan approve quit",
                 );
                 self.emit(
                     "execution: status show step run rollback done[+|-|0] quit",
@@ -127,6 +127,19 @@ impl Session {
             }) => {
                 match cmd {
                     "status" => self.emit(self_status_thinking(&agent, &draft, pending.is_some())),
+                    "allow" => {
+                        if rest.is_empty() {
+                            self.emit("usage: allow <host>");
+                        } else if agent.allow_host(rest).is_ok() {
+                            self.emit(format!("net={}", net_label(agent.policy())));
+                        } else {
+                            self.emit(format!("invalid host: {rest}"));
+                        }
+                    }
+                    "deny" => {
+                        agent.disable_network();
+                        self.emit(format!("net={}", net_label(agent.policy())));
+                    }
                     "fetch" => {
                         if rest.is_empty() {
                             self.emit("usage: fetch <url>");

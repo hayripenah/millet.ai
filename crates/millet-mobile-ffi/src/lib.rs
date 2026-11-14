@@ -188,6 +188,30 @@ impl MilletSession {
         }
     }
 
+    pub fn allow_host(&self, host: String) -> Result<String, FfiError> {
+        let mut guard = self.lock()?;
+        match guard.as_mut() {
+            Some(State::Thinking { agent, .. }) => {
+                agent
+                    .allow_host(&host)
+                    .map_err(|_| FfiError::msg(format!("invalid host: {host}")))?;
+                Ok(net_label(agent.policy()))
+            }
+            _ => Err(FfiError::msg("allow_host requires thinking mode")),
+        }
+    }
+
+    pub fn disable_network(&self) -> Result<String, FfiError> {
+        let mut guard = self.lock()?;
+        match guard.as_mut() {
+            Some(State::Thinking { agent, .. }) => {
+                agent.disable_network();
+                Ok(net_label(agent.policy()))
+            }
+            _ => Err(FfiError::msg("disable_network requires thinking mode")),
+        }
+    }
+
     pub fn fetch(&self, url: String) -> Result<CommandOutput, FfiError> {
         let mut guard = self.lock()?;
         match guard.as_mut() {
@@ -561,6 +585,23 @@ mod tests {
         let session =
             MilletSession::create(path.display().to_string(), vec!["docs.rs".into()]).unwrap();
         assert_eq!(session.status().unwrap().network, "allow:docs.rs");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn runtime_allow_and_deny() {
+        let path = std::env::temp_dir().join(format!(
+            "millet-ffi-runtime-allow-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let session = MilletSession::create(path.display().to_string(), Vec::new()).unwrap();
+        assert_eq!(session.status().unwrap().network, "disabled");
+        assert_eq!(
+            session.allow_host("docs.rs".into()).unwrap(),
+            "allow:docs.rs"
+        );
+        assert_eq!(session.disable_network().unwrap(), "disabled");
         let _ = std::fs::remove_file(&path);
     }
 

@@ -46,6 +46,21 @@ impl NetworkPolicy {
             Self::ExplicitAllow(domains) => domains.iter().any(|allowed| allowed.covers(domain)),
         }
     }
+
+    pub fn allow(&mut self, domain: Domain) {
+        match self {
+            Self::Disabled => *self = Self::ExplicitAllow(vec![domain]),
+            Self::ExplicitAllow(domains) => {
+                if !domains.iter().any(|d| d == &domain) {
+                    domains.push(domain);
+                }
+            }
+        }
+    }
+
+    pub fn disable(&mut self) {
+        *self = Self::Disabled;
+    }
 }
 
 #[cfg(test)]
@@ -65,5 +80,19 @@ mod tests {
     fn leading_dot_host_is_rejected() {
         assert!(Domain::new(".docs.rs").is_none());
         assert!(Domain::new("docs.rs.").is_none());
+    }
+
+    #[test]
+    fn runtime_allow_enables_and_dedups() {
+        let mut policy = NetworkPolicy::Disabled;
+        policy.allow(Domain::new("docs.rs").unwrap());
+        assert!(policy.allows(&Domain::new("static.docs.rs").unwrap()));
+        policy.allow(Domain::new("docs.rs").unwrap());
+        match &policy {
+            NetworkPolicy::ExplicitAllow(domains) => assert_eq!(domains.len(), 1),
+            NetworkPolicy::Disabled => panic!("expected allow"),
+        }
+        policy.disable();
+        assert!(!policy.allows(&Domain::new("docs.rs").unwrap()));
     }
 }

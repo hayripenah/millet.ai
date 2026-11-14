@@ -2,7 +2,7 @@ use crate::audit::{AuditEntry, AuditLog, RollbackReport, Snapshot};
 use crate::fetch::{self, FetchError, FetchResponse};
 use crate::learn::{self, Intent, Learned};
 use crate::plan::{Access, ApprovalToken, Origin, Plan, Step};
-use crate::policy::NetworkPolicy;
+use crate::policy::{Domain, NetworkPolicy};
 use crate::slm::Slm;
 use millet_memory::{Feedback, MemoryDb, MemoryError};
 use millet_nn::{MicroSsmLm, ModelError};
@@ -108,6 +108,16 @@ impl Agent<Thinking> {
     // Read-only GET for ExplicitAllow hosts only; sandbox commands never receive network.
     pub fn fetch(&self, url: &str) -> Result<FetchResponse, FetchError> {
         fetch::fetch(&self.shared.policy, url, self.shared.limits)
+    }
+
+    pub fn allow_host(&mut self, host: &str) -> Result<(), ()> {
+        let domain = Domain::new(host).ok_or(())?;
+        self.shared.policy.allow(domain);
+        Ok(())
+    }
+
+    pub fn disable_network(&mut self) {
+        self.shared.policy.disable();
     }
 
     // Layer 1 (crystal recall, 0 tokens) first; Layer 2 (micro-SLM draft) only on a miss.

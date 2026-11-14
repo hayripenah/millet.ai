@@ -159,6 +159,7 @@ struct App {
     intent: String,
     command: String,
     fetch_url: String,
+    allow_host: String,
     write_path: String,
     log: String,
 }
@@ -179,6 +180,7 @@ impl App {
             intent: String::new(),
             command: String::new(),
             fetch_url: String::new(),
+            allow_host: String::new(),
             write_path: String::new(),
             log: String::new(),
         }
@@ -271,6 +273,41 @@ impl App {
                     .desired_width(f32::INFINITY)
                     .hint_text("whoami"),
             );
+        });
+        ui.horizontal(|ui| {
+            ui.label("allow host");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.allow_host)
+                    .desired_width(180.0)
+                    .hint_text("docs.rs"),
+            );
+            if ui.button("allow").clicked() {
+                let host = self.allow_host.clone();
+                if let Some(net) = self.with_thinking(|agent, _, _, log| {
+                    if agent.allow_host(&host).is_ok() {
+                        let net = net_label(agent.policy());
+                        log.push_str(&format!("\nnet={net}"));
+                        Some(net)
+                    } else {
+                        log.push_str(&format!("\ninvalid host: {host}"));
+                        None
+                    }
+                }) {
+                    if let Some(net) = net {
+                        self.net = net;
+                    }
+                }
+            }
+            if ui.button("deny").clicked() {
+                if let Some(net) = self.with_thinking(|agent, _, _, log| {
+                    agent.disable_network();
+                    let net = net_label(agent.policy());
+                    log.push_str(&format!("\nnet={net}"));
+                    net
+                }) {
+                    self.net = net;
+                }
+            }
         });
         ui.horizontal(|ui| {
             ui.label("fetch url");

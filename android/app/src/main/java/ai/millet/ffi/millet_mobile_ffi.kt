@@ -752,6 +752,10 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -773,9 +777,13 @@ fun uniffi_millet_mobile_ffi_checksum_method_milletsession_add_raw(
 ): Short
 fun uniffi_millet_mobile_ffi_checksum_method_milletsession_add_write(
 ): Short
+fun uniffi_millet_mobile_ffi_checksum_method_milletsession_allow_host(
+): Short
 fun uniffi_millet_mobile_ffi_checksum_method_milletsession_approve(
 ): Short
 fun uniffi_millet_mobile_ffi_checksum_method_milletsession_clear(
+): Short
+fun uniffi_millet_mobile_ffi_checksum_method_milletsession_disable_network(
 ): Short
 fun uniffi_millet_mobile_ffi_checksum_method_milletsession_done(
 ): Short
@@ -866,10 +874,14 @@ fun uniffi_millet_mobile_ffi_fn_method_milletsession_add_raw(`ptr`: Pointer,`com
 ): Int
 fun uniffi_millet_mobile_ffi_fn_method_milletsession_add_write(`ptr`: Pointer,`path`: RustBuffer.ByValue,`command`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
+fun uniffi_millet_mobile_ffi_fn_method_milletsession_allow_host(`ptr`: Pointer,`host`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_millet_mobile_ffi_fn_method_milletsession_approve(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_millet_mobile_ffi_fn_method_milletsession_clear(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_millet_mobile_ffi_fn_method_milletsession_disable_network(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_millet_mobile_ffi_fn_method_milletsession_done(`ptr`: Pointer,`feedback`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_millet_mobile_ffi_fn_method_milletsession_draft_steps(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1031,10 +1043,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_millet_mobile_ffi_checksum_method_milletsession_add_write() != 32567.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_millet_mobile_ffi_checksum_method_milletsession_allow_host() != 58731.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_millet_mobile_ffi_checksum_method_milletsession_approve() != 23510.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_millet_mobile_ffi_checksum_method_milletsession_clear() != 51385.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_millet_mobile_ffi_checksum_method_milletsession_disable_network() != 37134.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_millet_mobile_ffi_checksum_method_milletsession_done() != 55194.toShort()) {
@@ -1478,9 +1496,13 @@ public interface MilletSessionInterface {
     
     fun `addWrite`(`path`: kotlin.String, `command`: kotlin.String): kotlin.UInt
     
+    fun `allowHost`(`host`: kotlin.String): kotlin.String
+    
     fun `approve`()
     
     fun `clear`()
+    
+    fun `disableNetwork`(): kotlin.String
     
     fun `done`(`feedback`: FfiFeedback): kotlin.String
     
@@ -1633,6 +1655,19 @@ open class MilletSession: Disposable, AutoCloseable, MilletSessionInterface
     
 
     
+    @Throws(FfiException::class)override fun `allowHost`(`host`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_millet_mobile_ffi_fn_method_milletsession_allow_host(
+        it, FfiConverterString.lower(`host`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `approve`()
         = 
     callWithPointer {
@@ -1654,6 +1689,19 @@ open class MilletSession: Disposable, AutoCloseable, MilletSessionInterface
 }
     }
     
+    
+
+    
+    @Throws(FfiException::class)override fun `disableNetwork`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_millet_mobile_ffi_fn_method_milletsession_disable_network(
+        it, _status)
+}
+    }
+    )
+    }
     
 
     
