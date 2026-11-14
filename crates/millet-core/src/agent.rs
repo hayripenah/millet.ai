@@ -66,6 +66,10 @@ impl<M: Mode> Agent<M> {
     pub fn tokens_used(&self) -> u64 {
         self.shared.tokens
     }
+
+    pub fn has_model(&self) -> bool {
+        self.shared.slm.is_some()
+    }
 }
 
 impl Agent<Thinking> {

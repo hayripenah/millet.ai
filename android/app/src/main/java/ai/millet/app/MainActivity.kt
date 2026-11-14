@@ -26,6 +26,14 @@ class MainActivity : AppCompatActivity() {
         val allow = intent.getStringArrayListExtra(EXTRA_ALLOW_HOSTS)?.toList().orEmpty()
         session = MilletSession.create(db, allow)
         append("session ${session.version()} db=$db allow=$allow")
+        val tok = filesDir.resolve("tokenizer.mltk")
+        val weights = filesDir.resolve("model.mlnn")
+        if (tok.isFile && weights.isFile) {
+            runCatching {
+                session.loadSlm(tok.absolutePath, weights.absolutePath)
+                append("slm loaded from filesDir")
+            }.onFailure { append("slm load: ${it.message}") }
+        }
         refreshStatus()
 
         findViewById<Button>(R.id.observe).setOnClickListener { observe() }
@@ -100,7 +108,7 @@ class MainActivity : AppCompatActivity() {
         runCatching {
             val s = session.status()
             statusView.text =
-                "millet ${session.version()}  mode=${s.mode}  net=${s.network}  draft=${s.draft}  pending=${s.pending}  audit=${s.audit}"
+                "millet ${session.version()}  mode=${s.mode}  net=${s.network}  slm=${s.slm}  draft=${s.draft}  pending=${s.pending}  audit=${s.audit}"
         }.onFailure {
             statusView.text = "status error: ${it.message}"
         }

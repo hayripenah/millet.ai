@@ -3,8 +3,8 @@
 uniffi::setup_scaffolding!();
 
 use millet_core::{
-    Access, Agent, AuditEntry, Domain, Execution, Feedback, Learned, MemoryDb, NetworkPolicy,
-    Origin, Plan, ReadOnlyCommand, Step, Thinking,
+    Access, Agent, AuditEntry, Domain, Execution, Feedback, Learned, MemoryDb, MicroSsmLm,
+    NetworkPolicy, Origin, Plan, ReadOnlyCommand, Step, Thinking, Tokenizer,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -20,6 +20,7 @@ pub struct StatusInfo {
     pub audit: u32,
     pub db_path: String,
     pub network: String,
+    pub slm: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -135,6 +136,7 @@ impl MilletSession {
                 audit: 0,
                 db_path: self.db.display().to_string(),
                 network: net_label(agent.policy()),
+                slm: if agent.has_model() { "on" } else { "off" }.into(),
             },
             State::Executing { agent } => StatusInfo {
                 mode: "execution".into(),
@@ -146,8 +148,44 @@ impl MilletSession {
                 audit: agent.audit().entries().len() as u32,
                 db_path: self.db.display().to_string(),
                 network: net_label(agent.policy()),
+                slm: if agent.has_model() { "on" } else { "off" }.into(),
             },
         })
+    }
+
+    pub fn load_slm(&self, tok_path: String, weights_path: String) -> Result<(), FfiError> {
+        let mut guard = self.lock()?;
+        let state = guard.take().ok_or_else(|| FfiError::msg("no session"))?;
+        match state {
+            State::Thinking {
+                agent,
+                draft,
+                pending,
+            } => {
+                let tokenizer = Tokenizer::load(Path::new(&tok_path))
+                    .map_err(|e| FfiError::msg(format!("tokenizer: {e:?}")))?;
+                let model = MicroSsmLm::load(Path::new(&weights_path))
+                    .map_err(|e| FfiError::msg(format!("weights: {e:?}")))?;
+                if model.config().vocab_size < tokenizer.model().vocab.len() {
+                    *guard = Some(State::Thinking {
+                        agent,
+                        draft,
+                        pending,
+                    });
+                    return Err(FfiError::msg("weights vocab_size smaller than tokenizer"));
+                }
+                *guard = Some(State::Thinking {
+                    agent: agent.with_model(tokenizer, model),
+                    draft,
+                    pending,
+                });
+                Ok(())
+            }
+            other => {
+                *guard = Some(other);
+                Err(FfiError::msg("load_slm requires thinking mode"))
+            }
+        }
     }
 
     pub fn fetch(&self, url: String) -> Result<CommandOutput, FfiError> {
@@ -505,6 +543,7 @@ mod tests {
         let st = session.status().unwrap();
         assert_eq!(st.mode, "thinking");
         assert_eq!(st.network, "disabled");
+        assert_eq!(st.slm, "off");
         assert!(matches!(
             session.fetch("http://example.com/".into()).unwrap_err(),
             FfiError::Message { .. }
@@ -523,5 +562,34 @@ mod tests {
             MilletSession::create(path.display().to_string(), vec!["docs.rs".into()]).unwrap();
         assert_eq!(session.status().unwrap().network, "allow:docs.rs");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_slm_enables_model_flag() {
+        let dir = std::env::temp_dir().join(format!("millet-ffi-slm-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("t.db");
+        let tok = dir.join("tokenizer.mltk");
+        let weights = dir.join("model.mlnn");
+        let _ = std::fs::remove_file(&db);
+        let model = millet_core::train_bpe(["whoami", "ls /tmp"].iter().copied(), 4096).unwrap();
+        let tokenizer = Tokenizer::new(model);
+        tokenizer.save(&tok).unwrap();
+        MicroSsmLm::stub(millet_core::ModelConfig {
+            d_model: 8,
+            n_layer: 1,
+            vocab_size: tokenizer.model().vocab.capacity(),
+        })
+        .unwrap()
+        .save(&weights)
+        .unwrap();
+
+        let session = MilletSession::create(db.display().to_string(), Vec::new()).unwrap();
+        assert_eq!(session.status().unwrap().slm, "off");
+        session
+            .load_slm(tok.display().to_string(), weights.display().to_string())
+            .unwrap();
+        assert_eq!(session.status().unwrap().slm, "on");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

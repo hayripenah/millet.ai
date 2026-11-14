@@ -750,6 +750,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -780,6 +782,8 @@ fun uniffi_millet_mobile_ffi_checksum_method_milletsession_done(
 fun uniffi_millet_mobile_ffi_checksum_method_milletsession_draft_steps(
 ): Short
 fun uniffi_millet_mobile_ffi_checksum_method_milletsession_fetch(
+): Short
+fun uniffi_millet_mobile_ffi_checksum_method_milletsession_load_slm(
 ): Short
 fun uniffi_millet_mobile_ffi_checksum_method_milletsession_observe(
 ): Short
@@ -872,6 +876,8 @@ fun uniffi_millet_mobile_ffi_fn_method_milletsession_draft_steps(`ptr`: Pointer,
 ): RustBuffer.ByValue
 fun uniffi_millet_mobile_ffi_fn_method_milletsession_fetch(`ptr`: Pointer,`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_millet_mobile_ffi_fn_method_milletsession_load_slm(`ptr`: Pointer,`tokPath`: RustBuffer.ByValue,`weightsPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_millet_mobile_ffi_fn_method_milletsession_observe(`ptr`: Pointer,`command`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_millet_mobile_ffi_fn_method_milletsession_pending_plan(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1038,6 +1044,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_millet_mobile_ffi_checksum_method_milletsession_fetch() != 18378.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_millet_mobile_ffi_checksum_method_milletsession_load_slm() != 56640.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_millet_mobile_ffi_checksum_method_milletsession_observe() != 10844.toShort()) {
@@ -1479,6 +1488,8 @@ public interface MilletSessionInterface {
     
     fun `fetch`(`url`: kotlin.String): CommandOutput
     
+    fun `loadSlm`(`tokPath`: kotlin.String, `weightsPath`: kotlin.String)
+    
     fun `observe`(`command`: kotlin.String): CommandOutput
     
     fun `pendingPlan`(): PlanInfo?
@@ -1682,6 +1693,18 @@ open class MilletSession: Disposable, AutoCloseable, MilletSessionInterface
     }
     )
     }
+    
+
+    
+    @Throws(FfiException::class)override fun `loadSlm`(`tokPath`: kotlin.String, `weightsPath`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_millet_mobile_ffi_fn_method_milletsession_load_slm(
+        it, FfiConverterString.lower(`tokPath`),FfiConverterString.lower(`weightsPath`),_status)
+}
+    }
+    
     
 
     
@@ -1975,7 +1998,8 @@ data class StatusInfo (
     var `steps`: kotlin.UInt, 
     var `audit`: kotlin.UInt, 
     var `dbPath`: kotlin.String, 
-    var `network`: kotlin.String
+    var `network`: kotlin.String, 
+    var `slm`: kotlin.String
 ) {
     
     companion object
@@ -1996,6 +2020,7 @@ public object FfiConverterTypeStatusInfo: FfiConverterRustBuffer<StatusInfo> {
             FfiConverterUInt.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
         )
     }
 
@@ -2008,7 +2033,8 @@ public object FfiConverterTypeStatusInfo: FfiConverterRustBuffer<StatusInfo> {
             FfiConverterUInt.allocationSize(value.`steps`) +
             FfiConverterUInt.allocationSize(value.`audit`) +
             FfiConverterString.allocationSize(value.`dbPath`) +
-            FfiConverterString.allocationSize(value.`network`)
+            FfiConverterString.allocationSize(value.`network`) +
+            FfiConverterString.allocationSize(value.`slm`)
     )
 
     override fun write(value: StatusInfo, buf: ByteBuffer) {
@@ -2021,6 +2047,7 @@ public object FfiConverterTypeStatusInfo: FfiConverterRustBuffer<StatusInfo> {
             FfiConverterUInt.write(value.`audit`, buf)
             FfiConverterString.write(value.`dbPath`, buf)
             FfiConverterString.write(value.`network`, buf)
+            FfiConverterString.write(value.`slm`, buf)
     }
 }
 
