@@ -34,7 +34,8 @@ fn main() -> eframe::Result<()> {
             }
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: millet-desktop [--db PATH] [--tok PATH --weights PATH] [--allow HOST]..."
+                    "usage: millet-desktop [--db PATH] [--tok PATH --weights PATH] [--allow HOST]...\n\
+                     if --tok/--weights omitted, loads tokenizer.mltk+model.mlnn next to --db"
                 );
                 return Ok(());
             }
@@ -77,7 +78,7 @@ fn main() -> eframe::Result<()> {
         }
     };
     let mut agent = Agent::new(policy).with_memory(memory);
-    if let (Some(tok), Some(weights)) = (tok, weights) {
+    if let Some((tok, weights)) = resolve_slm(tok, weights, &db) {
         let tokenizer = Tokenizer::load(&tok).unwrap_or_else(|e| {
             eprintln!("tokenizer: {e:?}");
             std::process::exit(1);
@@ -101,6 +102,20 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |_cc| Ok(Box::new(App::new(agent, db)))),
     )
+}
+
+fn resolve_slm(
+    tok: Option<PathBuf>,
+    weights: Option<PathBuf>,
+    db: &Path,
+) -> Option<(PathBuf, PathBuf)> {
+    if let (Some(tok), Some(weights)) = (tok, weights) {
+        return Some((tok, weights));
+    }
+    let dir = db.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let tok = dir.join("tokenizer.mltk");
+    let weights = dir.join("model.mlnn");
+    (tok.is_file() && weights.is_file()).then_some((tok, weights))
 }
 
 fn open_memory(path: &Path) -> Result<MemoryDb, millet_core::MemoryError> {

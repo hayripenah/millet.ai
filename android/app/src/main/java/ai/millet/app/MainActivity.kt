@@ -26,6 +26,7 @@ class MainActivity : AppCompatActivity() {
         val allow = intent.getStringArrayListExtra(EXTRA_ALLOW_HOSTS)?.toList().orEmpty()
         session = MilletSession.create(db, allow)
         append("session ${session.version()} db=$db allow=$allow")
+        ensureDefaultSlm()
         val tok = filesDir.resolve("tokenizer.mltk")
         val weights = filesDir.resolve("model.mlnn")
         if (tok.isFile && weights.isFile) {
@@ -119,6 +120,32 @@ class MainActivity : AppCompatActivity() {
             logView.append("\n")
         }
         logView.append(line)
+    }
+
+    private fun ensureDefaultSlm() {
+        val tok = filesDir.resolve("tokenizer.mltk")
+        val weights = filesDir.resolve("model.mlnn")
+        if (tok.isFile && weights.isFile) {
+            return
+        }
+        val copied = runCatching {
+            copyAssetIfPresent("tokenizer.mltk", tok) &&
+                copyAssetIfPresent("model.mlnn", weights)
+        }.getOrDefault(false)
+        if (copied) {
+            append("slm seeded from assets")
+        }
+    }
+
+    private fun copyAssetIfPresent(name: String, dest: java.io.File): Boolean {
+        val names = assets.list("")?.toList().orEmpty()
+        if (name !in names) {
+            return false
+        }
+        assets.open(name).use { input ->
+            dest.outputStream().use { output -> input.copyTo(output) }
+        }
+        return dest.isFile
     }
 
     companion object {

@@ -38,7 +38,8 @@ fn run_ui(args: ReplArgs) -> Result<(), ExitCode> {
         println!(
             "usage: millet [--db PATH] [--tok PATH --weights PATH] [--allow HOST]... [--tui|--repl]\n\
              millet init-slm [--out DIR] [--vocab N] [--d-model N] [--n-layer N]\n\
-             default UI: TUI on TTY, else REPL; network disabled unless --allow"
+             default UI: TUI on TTY, else REPL; network disabled unless --allow\n\
+             if --tok/--weights omitted, loads tokenizer.mltk+model.mlnn next to --db"
         );
         return Ok(());
     }
@@ -78,12 +79,12 @@ fn run_ui(args: ReplArgs) -> Result<(), ExitCode> {
     })?;
     let mut agent = Agent::new(policy).with_memory(memory);
     let mut slm = "off";
-    if let (Some(tok), Some(weights)) = (&args.tok, &args.weights) {
-        let tokenizer = Tokenizer::load(tok).map_err(|e| {
+    if let Some((tok, weights)) = resolve_slm(args.tok.clone(), args.weights.clone(), &args.db) {
+        let tokenizer = Tokenizer::load(&tok).map_err(|e| {
             eprintln!("tokenizer: {e:?}");
             ExitCode::from(1)
         })?;
-        let model = MicroSsmLm::load(weights).map_err(|e| {
+        let model = MicroSsmLm::load(&weights).map_err(|e| {
             eprintln!("weights: {e:?}");
             ExitCode::from(1)
         })?;
@@ -178,4 +179,18 @@ fn open_memory(path: &Path) -> Result<MemoryDb, millet_core::MemoryError> {
     } else {
         MemoryDb::create(path)
     }
+}
+
+fn resolve_slm(
+    tok: Option<std::path::PathBuf>,
+    weights: Option<std::path::PathBuf>,
+    db: &Path,
+) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    if let (Some(tok), Some(weights)) = (tok, weights) {
+        return Some((tok, weights));
+    }
+    let dir = db.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let tok = dir.join("tokenizer.mltk");
+    let weights = dir.join("model.mlnn");
+    (tok.is_file() && weights.is_file()).then_some((tok, weights))
 }

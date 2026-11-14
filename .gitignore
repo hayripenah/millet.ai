@@ -1,8 +1,14 @@
 /target
 /%OUT%/
+*.mltk
+*.mlnn
+millet.db
+!android/app/src/main/assets/*.mltk
+!android/app/src/main/assets/*.mlnn
 android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
 android/app/src/main/jniLibs/**
 !android/app/src/main/jniLibs/.gitkeep
+
