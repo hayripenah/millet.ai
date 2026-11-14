@@ -140,6 +140,7 @@ struct App {
     state: Option<State>,
     db: PathBuf,
     net: String,
+    slm: String,
     intent: String,
     command: String,
     fetch_url: String,
@@ -150,6 +151,7 @@ struct App {
 impl App {
     fn new(agent: Agent<Thinking>, db: PathBuf) -> Self {
         let net = net_label(agent.policy());
+        let slm = if agent.has_model() { "on" } else { "off" }.to_owned();
         Self {
             state: Some(State::Thinking {
                 agent,
@@ -158,6 +160,7 @@ impl App {
             }),
             db,
             net,
+            slm,
             intent: String::new(),
             command: String::new(),
             fetch_url: String::new(),
@@ -195,6 +198,8 @@ impl eframe::App for App {
                 ui.label(format!("db={}", self.db.display()));
                 ui.separator();
                 ui.label(format!("net={}", self.net));
+                ui.separator();
+                ui.label(format!("slm={}", self.slm));
                 ui.separator();
                 match self.state.as_ref() {
                     Some(State::Thinking { agent, draft, pending }) => {

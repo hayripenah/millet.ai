@@ -6,6 +6,8 @@ impl Domain {
         let host = host.trim().to_ascii_lowercase();
         let valid = !host.is_empty()
             && host.len() <= 253
+            && !host.starts_with('.')
+            && !host.ends_with('.')
             && host.split('.').all(|label| {
                 !label.is_empty()
                     && label.len() <= 63
@@ -18,6 +20,15 @@ impl Domain {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    // Exact match or a proper subdomain (a.b.com under b.com; not evilb.com).
+    pub fn covers(&self, host: &Domain) -> bool {
+        host.0 == self.0
+            || host
+                .0
+                .strip_suffix(&self.0)
+                .is_some_and(|prefix| prefix.ends_with('.'))
     }
 }
 
@@ -32,7 +43,27 @@ impl NetworkPolicy {
     pub fn allows(&self, domain: &Domain) -> bool {
         match self {
             Self::Disabled => false,
-            Self::ExplicitAllow(domains) => domains.contains(domain),
+            Self::ExplicitAllow(domains) => domains.iter().any(|allowed| allowed.covers(domain)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subdomain_of_allowlisted_host_is_permitted() {
+        let policy = NetworkPolicy::ExplicitAllow(vec![Domain::new("docs.rs").unwrap()]);
+        assert!(policy.allows(&Domain::new("docs.rs").unwrap()));
+        assert!(policy.allows(&Domain::new("static.docs.rs").unwrap()));
+        assert!(!policy.allows(&Domain::new("notdocs.rs").unwrap()));
+        assert!(!policy.allows(&Domain::new("example.com").unwrap()));
+    }
+
+    #[test]
+    fn leading_dot_host_is_rejected() {
+        assert!(Domain::new(".docs.rs").is_none());
+        assert!(Domain::new("docs.rs.").is_none());
     }
 }

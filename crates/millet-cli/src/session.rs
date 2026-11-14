@@ -42,16 +42,18 @@ impl Session {
                 draft,
                 pending,
             }) => format!(
-                "thinking  net={}  tokens={}  crystals={}  draft={}  pending={}",
+                "thinking  net={}  slm={}  tokens={}  crystals={}  draft={}  pending={}",
                 net_label(agent.policy()),
+                slm_label(agent),
                 agent.tokens_used(),
                 agent.memory().map(|m| m.crystals().len()).unwrap_or(0),
                 draft.len(),
                 pending.is_some()
             ),
             Some(State::Executing { agent }) => format!(
-                "execution  net={}  steps={}  audit={}  tokens={}",
+                "execution  net={}  slm={}  steps={}  audit={}  tokens={}",
                 net_label(agent.policy()),
+                slm_label(agent),
                 agent.plan().steps().len(),
                 agent.audit().entries().len(),
                 agent.tokens_used()
@@ -251,7 +253,8 @@ impl Session {
             Some(State::Executing { mut agent }) => {
                 match cmd {
                     "status" => self.emit(format!(
-                        "mode=execution  steps={}  audit={}  tokens={}",
+                        "mode=execution  slm={}  steps={}  audit={}  tokens={}",
+                        slm_label(&agent),
                         agent.plan().steps().len(),
                         agent.audit().entries().len(),
                         agent.tokens_used()
@@ -340,8 +343,9 @@ impl Session {
 
 fn self_status_thinking(agent: &Agent<Thinking>, draft: &[Step], pending: bool) -> String {
     format!(
-        "mode=thinking  net={}  tokens={}  crystals={}  draft={}  pending={}",
+        "mode=thinking  net={}  slm={}  tokens={}  crystals={}  draft={}  pending={}",
         net_label(agent.policy()),
+        slm_label(agent),
         agent.tokens_used(),
         agent.memory().map(|m| m.crystals().len()).unwrap_or(0),
         draft.len(),
@@ -360,6 +364,14 @@ fn net_label(policy: &NetworkPolicy) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+    }
+}
+
+fn slm_label(agent: &Agent<impl millet_core::Mode>) -> &'static str {
+    if agent.has_model() {
+        "on"
+    } else {
+        "off"
     }
 }
 

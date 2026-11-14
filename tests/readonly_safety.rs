@@ -12,6 +12,8 @@ fn explicit_allow_is_limited_to_listed_domains() {
     let allowed = Domain::new("Docs.RS").unwrap();
     let policy = NetworkPolicy::ExplicitAllow(vec![allowed.clone()]);
     assert!(policy.allows(&allowed));
+    assert!(policy.allows(&Domain::new("static.docs.rs").unwrap()));
+    assert!(!policy.allows(&Domain::new("notdocs.rs").unwrap()));
     assert!(!policy.allows(&Domain::new("example.com").unwrap()));
     assert!(Domain::new("bad host/").is_none());
 }
