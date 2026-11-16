@@ -28,6 +28,9 @@ if not defined ANDROID_NDK_HOME if exist "%USERPROFILE%\Android\Sdk\ndk" (
     if not defined ANDROID_NDK_HOME set "ANDROID_NDK_HOME=%USERPROFILE%\Android\Sdk\ndk\%%D"
   )
 )
+if not defined ANDROID_NDK_HOME if exist "%USERPROFILE%\tools\android-ndk-r27c\ndk-build.cmd" (
+  set "ANDROID_NDK_HOME=%USERPROFILE%\tools\android-ndk-r27c"
+)
 if not defined ANDROID_NDK_HOME (
   echo NDK not found. Install Android NDK and set ANDROID_NDK_HOME, or use Android Studio SDK Manager.
   exit /b 1
@@ -39,5 +42,5 @@ if not exist "%ANDROID_NDK_HOME%" (
 echo using NDK %ANDROID_NDK_HOME%
 
 set "OUT=%CD%\android\app\src\main\jniLibs"
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o "%OUT%" build -p millet-mobile-ffi --release --message-format=short
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o "%OUT%" build -p millet-mobile-ffi --release
 exit /b %ERRORLEVEL%

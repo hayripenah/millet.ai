@@ -295,8 +295,14 @@ impl Session {
                             report.restored, report.failed
                         ));
                     }
-                    "done" => {
-                        let feedback = match rest {
+                    "done" | "done+" | "done-" | "done0" => {
+                        let token = match cmd {
+                            "done+" => "+",
+                            "done-" => "-",
+                            "done0" => "0",
+                            _ => rest,
+                        };
+                        let feedback = match token {
                             "+" | "pos" | "good" => Feedback::Positive,
                             "-" | "neg" | "bad" => Feedback::Negative,
                             "" | "0" | "none" => Feedback::None,
