@@ -1605,6 +1605,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "millet-brain"
+version = "0.1.0"
+dependencies = [
+ "millet-chat",
+ "millet-core",
+ "millet-memory",
+]
+
+[[package]]
 name = "millet-chat"
 version = "0.1.0"
 
@@ -1613,6 +1622,7 @@ name = "millet-cli"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "millet-brain",
  "millet-chat",
  "millet-core",
  "ratatui",

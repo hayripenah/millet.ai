@@ -1,3 +1,6 @@
+use millet_brain::{
+    candidate_from_episodes, format_miss_hint, format_teach_prompt, rank_near, TeachOffer,
+};
 use millet_chat::{clarify_message, interpret, resolve_lang, ChatTurn, Lang};
 use millet_core::{
     Access, Agent, AuditEntry, Domain, Execution, Feedback, Learned, NetworkPolicy, Origin, Plan,
@@ -19,6 +22,7 @@ pub struct Session {
     state: Option<State>,
     log: Vec<String>,
     lang: Lang,
+    teach_offer: Option<TeachOffer>,
 }
 
 impl Session {
@@ -31,6 +35,7 @@ impl Session {
             }),
             log: Vec::new(),
             lang: resolve_lang(),
+            teach_offer: None,
         }
     }
 
@@ -305,40 +310,70 @@ impl Session {
                         None => self.emit("no pending plan"),
                     },
                     "y" | "yes" => {
-                        let Some(plan) = pending.take() else {
-                            self.emit("nothing pending — describe a task first");
+                        if let Some(plan) = pending.take() {
+                            self.teach_offer = None;
+                            draft.clear();
+                            let mut exec = agent.into_execution(plan.approve());
+                            let ok = exec.run();
+                            for entry in exec.audit().entries() {
+                                self.emit_entry(entry);
+                            }
+                            self.emit(if ok { "ok" } else { "failed" });
+                            let feedback = if ok {
+                                Feedback::Positive
+                            } else {
+                                Feedback::Negative
+                            };
+                            let done = exec.conclude(feedback);
+                            self.emit(format!("learned={}", format_learned(&done.learned)));
+                            self.state = Some(State::Thinking {
+                                agent: done.agent,
+                                draft: Vec::new(),
+                                pending: None,
+                            });
+                            return false;
+                        }
+                        if let Some(offer) = self.teach_offer.take() {
+                            let steps: Vec<Step> =
+                                offer.commands.iter().map(|c| Step::new(c.as_str())).collect();
+                            match agent.teach(&offer.name, steps) {
+                                Ok(learned) => {
+                                    self.emit(format!(
+                                        "taught={} name={}",
+                                        format_learned(&Ok(learned)),
+                                        offer.name
+                                    ));
+                                }
+                                Err(e) => self.emit(format!("teach error: {e:?}")),
+                            }
                             self.state = Some(State::Thinking {
                                 agent,
                                 draft,
                                 pending,
                             });
                             return false;
-                        };
-                        draft.clear();
-                        let mut exec = agent.into_execution(plan.approve());
-                        let ok = exec.run();
-                        for entry in exec.audit().entries() {
-                            self.emit_entry(entry);
                         }
-                        self.emit(if ok { "ok" } else { "failed" });
-                        let feedback = if ok {
-                            Feedback::Positive
-                        } else {
-                            Feedback::Negative
-                        };
-                        let done = exec.conclude(feedback);
-                        self.emit(format!("learned={}", format_learned(&done.learned)));
+                        self.emit("nothing pending — describe a task first");
                         self.state = Some(State::Thinking {
-                            agent: done.agent,
-                            draft: Vec::new(),
-                            pending: None,
+                            agent,
+                            draft,
+                            pending,
                         });
                         return false;
                     }
                     "n" | "no" => {
-                        pending = None;
-                        draft.clear();
-                        self.emit("cancelled");
+                        if pending.is_some() {
+                            pending = None;
+                            draft.clear();
+                            self.emit("cancelled");
+                        } else if self.teach_offer.take().is_some() {
+                            self.emit(match self.lang {
+                                Lang::Tr => "öğretme önerisi geçildi",
+                                Lang::En => "teach offer skipped",
+                            });
+                        } else {
+                            self.emit("cancelled");
+                        }
                     }
                     other => {
                         let intent = if rest.is_empty() {
@@ -376,11 +411,11 @@ impl Session {
                                                     )),
                                                 },
                                                 Err(_) => {
-                                                    self.emit(clarify_message(self.lang))
+                                                    self.emit_plan_miss(&agent, &task);
                                                 }
                                             }
                                         } else {
-                                            self.emit(clarify_message(self.lang));
+                                            self.emit_plan_miss(&agent, &task);
                                         }
                                     }
                                     Err(e) => self.emit(format!("plan error: {e:?}")),
@@ -521,6 +556,20 @@ impl Session {
             entry.timed_out,
         );
         self.emit(format!("$ {}", entry.command));
+    }
+
+    fn emit_plan_miss(&mut self, agent: &Agent<Thinking>, task: &str) {
+        self.emit(clarify_message(self.lang));
+        if let Some(mem) = agent.memory() {
+            let near = rank_near(mem, task, 3);
+            self.emit(format_miss_hint(self.lang, task, &near));
+            if let Some(offer) = candidate_from_episodes(mem) {
+                self.emit(format_teach_prompt(self.lang, &offer));
+                self.teach_offer = Some(offer);
+            }
+        } else {
+            self.emit(format_miss_hint(self.lang, task, &[]));
+        }
     }
 }
 

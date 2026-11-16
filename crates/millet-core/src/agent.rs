@@ -174,6 +174,17 @@ impl Agent<Thinking> {
         }
     }
 
+    /// Persist a skill crystal from prior episodes / manual teach (Thinking-only).
+    pub fn teach(&mut self, intent: &str, steps: Vec<Step>) -> Result<Learned, MemoryError> {
+        let Some(db) = self.shared.memory.as_mut() else {
+            return Ok(Learned::Nothing);
+        };
+        let goal = Intent::new(intent, &[]);
+        let learned = learn::teach_crystal(db, &goal, &steps)?;
+        db.flush()?;
+        Ok(learned)
+    }
+
     pub fn into_execution(self, approval_token: ApprovalToken) -> Agent<Execution> {
         Agent {
             shared: self.shared,

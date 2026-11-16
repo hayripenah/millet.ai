@@ -186,20 +186,47 @@ pub(crate) fn recall(db: &MemoryDb, intent: &Intent) -> Option<(u64, Vec<Step>)>
     let hits = db
         .search_crystals(&intent.embedding(), RECALL_CANDIDATES)
         .ok()?;
+    let mut ranked: Vec<(f32, u64)> = Vec::new();
     for hit in hits {
-        if hit.score < RECALL_THRESHOLD {
+        let Some(crystal) = db.crystals().iter().find(|crystal| crystal.id == hit.id) else {
             continue;
-        }
-        let crystal = db.crystals().iter().find(|crystal| crystal.id == hit.id)?;
+        };
         // Retired crystals (success_count==0 after penalties) stay stored but are not recalled.
         if crystal.success_count == 0 {
             continue;
         }
+        let boosted = hit.score * (1.0 + (crystal.success_count as f32).ln_1p() * 0.08);
+        if boosted < RECALL_THRESHOLD {
+            continue;
+        }
+        ranked.push((boosted, hit.id));
+    }
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, id) in ranked {
+        let Some(crystal) = db.crystals().iter().find(|crystal| crystal.id == id) else {
+            continue;
+        };
         if let Some(steps) = instantiate(crystal, intent) {
-            return Some((hit.id, steps));
+            return Some((id, steps));
         }
     }
     None
+}
+
+/// Stable FNV bag-of-words embedding used by crystals/episodes (dim=64).
+pub fn embed_text(text: &str) -> QuantVec {
+    embed(text)
+}
+
+pub(crate) fn teach_crystal(
+    db: &mut MemoryDb,
+    intent: &Intent,
+    steps: &[Step],
+) -> Result<Learned, MemoryError> {
+    if steps.is_empty() {
+        return Ok(Learned::Nothing);
+    }
+    crystallize(db, intent, steps)
 }
 
 fn adapt(db: &mut MemoryDb, id: u64, intent: &Intent, success: bool) -> Result<Learned, MemoryError> {

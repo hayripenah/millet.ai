@@ -1,0 +1,10 @@
+[package]
+name = "millet-brain"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+millet-core.workspace = true
+millet-memory.workspace = true
+millet-chat.workspace = true
