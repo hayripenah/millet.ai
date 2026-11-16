@@ -6,6 +6,7 @@ mod session;
 mod syntax;
 mod theme;
 mod tui;
+mod ui;
 
 use args::{Command, InitSlmArgs, ReplArgs, UiMode};
 use millet_core::{
@@ -117,7 +118,7 @@ fn run_ui(args: ReplArgs) -> Result<(), ExitCode> {
             args.db.display()
         );
         println!(
-            "millet — type a task, or /help  (commands: /cmd --flag · y/n approve · MILLET_LANG)"
+            "millet.ai — type a task, or /help  (/cmd --flag · --y/--n · /lang --tr|--en)"
         );
         repl::run(agent).map_err(|e| {
             eprintln!("{e}");

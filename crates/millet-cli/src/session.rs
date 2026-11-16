@@ -1,4 +1,5 @@
 use crate::syntax::{self, command_menu, SlashCmd};
+use crate::ui;
 use millet_brain::{
     candidate_from_episodes, format_miss_hint, format_teach_prompt, rank_near, TeachOffer,
 };
@@ -43,7 +44,6 @@ impl Session {
         }
     }
 
-    #[allow(dead_code)]
     pub fn lang(&self) -> Lang {
         self.lang
     }
@@ -89,17 +89,15 @@ impl Session {
 
     pub fn hint_line(&self) -> String {
         match self.state.as_ref() {
-            Some(State::Thinking { pending: Some(_), .. }) => {
-                "y/n or /yes /no · /approve step-mode · /help · ctrl+c exit".into()
-            }
-            Some(State::Thinking { .. }) => {
-                "type a task · /help · y/n approve · ctrl+c exit".into()
-            }
-            Some(State::Executing { .. }) => {
-                "/yes run+learn · /no abort · /step · /done --feedback + · ctrl+c exit".into()
-            }
+            Some(State::Thinking { pending: Some(_), .. }) => ui::hint_approve(self.lang).into(),
+            Some(State::Thinking { .. }) => ui::hint_ready(self.lang).into(),
+            Some(State::Executing { .. }) => ui::hint_exec(self.lang).into(),
             None => "ctrl+c exit".into(),
         }
+    }
+
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
     }
 
     pub fn has_pending(&self) -> bool {
@@ -157,7 +155,7 @@ impl Session {
         matches!(self.state, Some(State::Thinking { .. }))
     }
 
-    pub fn show_home_menu(&self) -> bool {
+    pub fn show_home(&self) -> bool {
         match &self.state {
             Some(State::Thinking {
                 pending: None,
@@ -173,15 +171,25 @@ impl Session {
     }
 
     fn emit_help(&mut self) {
-        self.emit("Describe a task in plain language, or use /commands with --flags.");
-        self.emit("Approve shortcuts: y / n   (also /yes /no)");
+        match self.lang {
+            Lang::Tr => {
+                self.emit("Düz metinle görev yazın veya /komut --bayrak kullanın.");
+                self.emit("Onay parametreleri: --y / --yes · --n / --no");
+            }
+            Lang::En => {
+                self.emit("Describe a task in plain language, or use /commands with --flags.");
+                self.emit("Approve parameters: --y / --yes · --n / --no");
+            }
+        }
         for entry in command_menu() {
             if entry.flags.is_empty() {
-                self.emit(format!("  {:<12} {}", entry.cmd, entry.desc));
+                self.emit(format!("  {:<12} {}", entry.cmd, entry.desc(self.lang)));
             } else {
                 self.emit(format!(
                     "  {:<12} {}  {}",
-                    entry.cmd, entry.desc, entry.flags
+                    entry.cmd,
+                    entry.desc(self.lang),
+                    entry.flags
                 ));
             }
         }
@@ -205,24 +213,39 @@ impl Session {
             }
         }
 
-        // Approve aliases without slash (only when something is pending).
+        // Approve parameters: --yes/--y/--no/--n (and bare y/n).
         let lower = line.to_ascii_lowercase();
-        let alias = matches!(lower.as_str(), "y" | "yes" | "n" | "no");
-        let can_alias = self.has_pending()
-            || matches!(self.state, Some(State::Executing { .. }));
+        let alias = matches!(
+            lower.as_str(),
+            "y" | "yes" | "n" | "no" | "--y" | "--yes" | "--n" | "--no"
+        );
+        let can_alias =
+            self.has_pending() || matches!(self.state, Some(State::Executing { .. }));
         if alias && can_alias {
             let name = match lower.as_str() {
-                "y" | "yes" => "yes",
+                "y" | "yes" | "--y" | "--yes" => "yes",
                 _ => "no",
             };
-            return self.dispatch_slash(SlashCmd {
-                name: name.into(),
-                flags: Default::default(),
+            return self.dispatch_action(name);
+        }
+        if alias && !can_alias {
+            self.emit(match self.lang {
+                Lang::Tr => "onaylanacak bir plan yok — önce bir görev yazın",
+                Lang::En => "nothing to approve — describe a task first",
             });
+            return false;
         }
 
         // Free-form: chat / code / plan (not a system command).
         self.dispatch_freeform(line)
+    }
+
+    fn dispatch_action(&mut self, name: &str) -> bool {
+        // Internal approve/cancel — not exposed as /yes /no.
+        self.dispatch_slash_body(SlashCmd {
+            name: name.into(),
+            flags: Default::default(),
+        })
     }
 
     fn dispatch_slash(&mut self, cmd: SlashCmd) -> bool {
@@ -232,8 +255,34 @@ impl Session {
                 self.emit_help();
                 return false;
             }
+            "lang" => {
+                if cmd.has_flag("tr") && !cmd.has_flag("en") {
+                    self.set_lang(Lang::Tr);
+                    self.emit(ui::lang_set(Lang::Tr));
+                } else if cmd.has_flag("en") && !cmd.has_flag("tr") {
+                    self.set_lang(Lang::En);
+                    self.emit(ui::lang_set(Lang::En));
+                } else {
+                    self.emit(match self.lang {
+                        Lang::Tr => "kullanım: /lang --tr  veya  /lang --en",
+                        Lang::En => "usage: /lang --tr  or  /lang --en",
+                    });
+                }
+                return false;
+            }
+            "yes" | "no" => {
+                self.emit(match self.lang {
+                    Lang::Tr => "/yes ve /no kaldırıldı — --y / --yes veya --n / --no kullanın",
+                    Lang::En => "/yes and /no removed — use --y / --yes or --n / --no",
+                });
+                return false;
+            }
             _ => {}
         }
+        self.dispatch_slash_body(cmd)
+    }
+
+    fn dispatch_slash_body(&mut self, cmd: SlashCmd) -> bool {
 
         match self.state.take() {
             Some(State::Thinking {
@@ -357,7 +406,10 @@ impl Session {
                             self.state = Some(State::Executing {
                                 agent: agent.into_execution(plan.approve()),
                             });
-                            self.emit("approved — /run or /yes to execute, /no to abort");
+                            self.emit(match self.lang {
+                                Lang::Tr => "onaylandı — /run veya --y çalıştır, --n iptal",
+                                Lang::En => "approved — /run or --y to execute, --n to abort",
+                            });
                             return false;
                         }
                         None => self.emit("no pending plan"),
@@ -377,7 +429,10 @@ impl Session {
                         }
                     }
                     "run" | "step" | "rollback" | "done" => {
-                        self.emit("wrong mode: approve a plan first (/approve or /yes)");
+                        self.emit(match self.lang {
+                            Lang::Tr => "yanlış mod: önce planı onaylayın (/approve veya --y)",
+                            Lang::En => "wrong mode: approve a plan first (/approve or --y)",
+                        });
                     }
                     other => {
                         self.emit(format!(
@@ -558,7 +613,10 @@ impl Session {
         }) = taken
         else {
             self.state = taken;
-            self.emit("free-form tasks only in thinking mode — use /yes /no /run /step");
+            self.emit(match self.lang {
+                Lang::Tr => "serbest görev yalnızca düşünme modunda — --y / --n / /run / /step",
+                Lang::En => "free-form tasks only in thinking mode — use --y / --n / /run / /step",
+            });
             return false;
         };
 
@@ -574,7 +632,10 @@ impl Session {
                     for line in plan_lines(pending.as_ref().unwrap()) {
                         self.emit(line);
                     }
-                    self.emit("y = run + learn   n = cancel   /approve = step mode");
+                    self.emit(match self.lang {
+                        Lang::Tr => "--y çalıştır+öğren · --n iptal · /approve adım modu",
+                        Lang::En => "--y run+learn · --n cancel · /approve step mode",
+                    });
                 } else {
                     match agent.plan(&task, &[]) {
                         Ok(Some(plan)) => {
@@ -584,7 +645,10 @@ impl Session {
                             for line in plan_lines(pending.as_ref().unwrap()) {
                                 self.emit(line);
                             }
-                            self.emit("y = run + learn   n = cancel   /approve = step mode");
+                            self.emit(match self.lang {
+                                Lang::Tr => "--y çalıştır+öğren · --n iptal · /approve adım modu",
+                                Lang::En => "--y run+learn · --n cancel · /approve step mode",
+                            });
                         }
                         Ok(None) => {
                             if let Ok(ro) = ReadOnlyCommand::parse(line) {

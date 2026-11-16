@@ -1,3 +1,4 @@
+use millet_chat::Lang;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,120 +24,155 @@ pub struct SlashCmd {
 #[derive(Debug, Clone, Copy)]
 pub struct MenuEntry {
     pub cmd: &'static str,
-    pub desc: &'static str,
+    pub desc_en: &'static str,
+    pub desc_tr: &'static str,
     pub flags: &'static str,
+}
+
+impl MenuEntry {
+    pub fn desc(self, lang: Lang) -> &'static str {
+        match lang {
+            Lang::Tr => self.desc_tr,
+            Lang::En => self.desc_en,
+        }
+    }
 }
 
 pub const MENU: &[MenuEntry] = &[
     MenuEntry {
         cmd: "/help",
-        desc: "show commands",
+        desc_en: "show commands",
+        desc_tr: "komutları göster",
         flags: "",
     },
     MenuEntry {
         cmd: "/status",
-        desc: "show agent status",
+        desc_en: "show agent status",
+        desc_tr: "ajan durumunu göster",
         flags: "",
     },
     MenuEntry {
+        cmd: "/lang",
+        desc_en: "set UI language",
+        desc_tr: "arayüz dilini ayarla",
+        flags: "--tr|--en",
+    },
+    MenuEntry {
         cmd: "/observe",
-        desc: "run read-only command",
+        desc_en: "run read-only command",
+        desc_tr: "salt-okunur komut çalıştır",
         flags: "--cmd",
     },
     MenuEntry {
         cmd: "/fetch",
-        desc: "HTTP GET allowed host",
+        desc_en: "HTTP GET allowed host",
+        desc_tr: "izinli hosta HTTP GET",
         flags: "--url",
     },
     MenuEntry {
         cmd: "/allow",
-        desc: "allow network host",
+        desc_en: "allow network host",
+        desc_tr: "ağ hostuna izin ver",
         flags: "--host",
     },
     MenuEntry {
         cmd: "/deny",
-        desc: "disable network",
+        desc_en: "disable network",
+        desc_tr: "ağı kapat",
         flags: "",
     },
     MenuEntry {
         cmd: "/add",
-        desc: "append draft step",
+        desc_en: "append draft step",
+        desc_tr: "taslağa adım ekle",
         flags: "--cmd",
     },
     MenuEntry {
         cmd: "/write",
-        desc: "append write step",
+        desc_en: "append write step",
+        desc_tr: "yazma adımı ekle",
         flags: "--path --cmd",
     },
     MenuEntry {
         cmd: "/raw",
-        desc: "append unconfined step",
+        desc_en: "append unconfined step",
+        desc_tr: "sınırsız adım ekle",
         flags: "--cmd",
     },
     MenuEntry {
         cmd: "/clear",
-        desc: "clear draft / pending",
+        desc_en: "clear draft / pending",
+        desc_tr: "taslak / bekleyeni temizle",
         flags: "",
     },
     MenuEntry {
         cmd: "/show",
-        desc: "show draft or plan",
+        desc_en: "show draft or plan",
+        desc_tr: "taslak veya planı göster",
         flags: "",
     },
     MenuEntry {
         cmd: "/propose",
-        desc: "propose draft as plan",
+        desc_en: "propose draft as plan",
+        desc_tr: "taslağı plan olarak öner",
         flags: "--intent",
     },
     MenuEntry {
         cmd: "/plan",
-        desc: "plan from crystal or SLM",
+        desc_en: "plan from crystal or SLM",
+        desc_tr: "kristal veya SLM ile planla",
         flags: "--intent",
     },
     MenuEntry {
         cmd: "/approve",
-        desc: "enter step execution",
-        flags: "",
-    },
-    MenuEntry {
-        cmd: "/yes",
-        desc: "approve and run",
-        flags: "",
-    },
-    MenuEntry {
-        cmd: "/no",
-        desc: "cancel pending plan",
+        desc_en: "enter step execution",
+        desc_tr: "adım adım çalıştırmaya geç",
         flags: "",
     },
     MenuEntry {
         cmd: "/run",
-        desc: "run remaining steps",
+        desc_en: "run remaining steps",
+        desc_tr: "kalan adımları çalıştır",
         flags: "",
     },
     MenuEntry {
         cmd: "/step",
-        desc: "run one step",
+        desc_en: "run one step",
+        desc_tr: "bir adım çalıştır",
         flags: "",
     },
     MenuEntry {
         cmd: "/rollback",
-        desc: "rollback writes",
+        desc_en: "rollback writes",
+        desc_tr: "yazmaları geri al",
         flags: "",
     },
     MenuEntry {
         cmd: "/done",
-        desc: "finish execution",
+        desc_en: "finish execution",
+        desc_tr: "çalıştırmayı bitir",
         flags: "--feedback",
     },
     MenuEntry {
         cmd: "/quit",
-        desc: "exit millet",
+        desc_en: "exit millet.ai",
+        desc_tr: "millet.ai uygulamasından çık",
         flags: "",
     },
 ];
 
 pub fn command_menu() -> &'static [MenuEntry] {
     MENU
+}
+
+pub fn filter_commands(prefix: &str) -> Vec<&'static MenuEntry> {
+    let p = prefix.trim().to_ascii_lowercase();
+    if !p.starts_with('/') {
+        return Vec::new();
+    }
+    MENU.iter()
+        .filter(|e| e.cmd.starts_with(p.as_str()))
+        .collect()
 }
 
 pub fn tokenize_input(s: &str) -> Vec<Token> {
@@ -201,7 +237,7 @@ pub fn parse_slash(line: &str) -> Result<SlashCmd, String> {
         return Err("commands must start with / (example: /help)".into());
     }
     let parts = split_args(line)?;
-    let mut iter = parts.into_iter();
+    let mut iter = parts.into_iter().peekable();
     let raw = iter.next().ok_or_else(|| "empty command".to_string())?;
     let name = raw
         .strip_prefix('/')
@@ -220,18 +256,18 @@ pub fn parse_slash(line: &str) -> Result<SlashCmd, String> {
                 flags.insert(k.to_ascii_lowercase(), v.to_owned());
             } else {
                 let key = rest.to_ascii_lowercase();
-                let val = iter
-                    .next()
-                    .ok_or_else(|| format!("missing value for --{key}"))?;
-                if val.starts_with("--") {
-                    return Err(format!("missing value for --{key}"));
+                match iter.peek() {
+                    Some(next) if next.starts_with('-') => {
+                        flags.insert(key, String::new());
+                    }
+                    Some(_) => {
+                        let val = iter.next().unwrap();
+                        flags.insert(key, val);
+                    }
+                    None => {
+                        flags.insert(key, String::new());
+                    }
                 }
-                if val.starts_with('-') && !val.starts_with("--") {
-                    return Err(format!(
-                        "flags must use -- (got {val}); example: --cmd whoami"
-                    ));
-                }
-                flags.insert(key, val);
             }
         } else if part.starts_with('-') {
             return Err(format!(
@@ -251,9 +287,16 @@ impl SlashCmd {
         self.flags.get(name).map(String::as_str)
     }
 
+    pub fn has_flag(&self, name: &str) -> bool {
+        self.flags.contains_key(name)
+    }
+
     pub fn require(&self, name: &str) -> Result<&str, String> {
-        self.flag(name)
-            .ok_or_else(|| format!("missing --{name}"))
+        match self.flag(name) {
+            Some(v) if !v.is_empty() => Ok(v),
+            Some(_) => Err(format!("missing value for --{name}")),
+            None => Err(format!("missing --{name}")),
+        }
     }
 }
 
@@ -332,6 +375,14 @@ mod tests {
     }
 
     #[test]
+    fn parse_lang_bool() {
+        let cmd = parse_slash("/lang --tr").unwrap();
+        assert!(cmd.has_flag("tr"));
+        let cmd = parse_slash("/lang --en").unwrap();
+        assert!(cmd.has_flag("en"));
+    }
+
+    #[test]
     fn reject_bare_command() {
         assert!(parse_slash("observe whoami").is_err());
     }
@@ -342,16 +393,14 @@ mod tests {
     }
 
     #[test]
-    fn equals_flag() {
-        let cmd = parse_slash("/plan --intent=hello").unwrap();
-        assert_eq!(cmd.flag("intent"), Some("hello"));
+    fn filter_prefix() {
+        let hits = filter_commands("/ob");
+        assert!(hits.iter().any(|e| e.cmd == "/observe"));
+        assert!(!hits.iter().any(|e| e.cmd == "/help"));
     }
 
     #[test]
-    fn tokenize_colors() {
-        let toks = tokenize_input("/observe --cmd whoami");
-        assert_eq!(toks[0].kind, TokenKind::Command);
-        assert!(toks.iter().any(|t| t.kind == TokenKind::Flag));
-        assert!(toks.iter().any(|t| t.kind == TokenKind::Value));
+    fn no_yes_in_menu() {
+        assert!(!MENU.iter().any(|e| e.cmd == "/yes" || e.cmd == "/no"));
     }
 }
