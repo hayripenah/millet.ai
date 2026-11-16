@@ -219,38 +219,81 @@ impl Agent<Execution> {
             ),
             Access::Unconfined => (FsAccess::Unrestricted, Vec::new()),
         };
-        // Commands never get network access; NetworkPolicy only governs the agent's own fetches.
-        // Fail closed when WriteWithin cannot be OS-enforced (Windows labels / Linux Landlock).
-        let strict = matches!(fs, FsAccess::WriteWithin(_));
-        let policy = Policy {
-            fs,
-            network: false,
-            strict,
-            limits: self.shared.limits,
-        };
-        let result = CommandSpec::parse(step.command())
-            .map_err(|error| format!("{error:?}"))
-            .and_then(|spec| millet_sandbox::run(&spec, &policy).map_err(|error| format!("{error:?}")));
         let command = step.command().to_owned();
-        let entry = match result {
-            Ok(out) => AuditEntry {
-                command,
-                exit_code: out.exit_code,
-                stdout: out.stdout,
-                stderr: out.stderr,
-                timed_out: out.timed_out,
-                isolation: out.isolation,
-                rollback,
-            },
-            Err(reason) => AuditEntry {
-                command,
-                exit_code: None,
-                stdout: Vec::new(),
-                stderr: reason.into_bytes(),
-                timed_out: false,
-                isolation: Isolation::default(),
-                rollback,
-            },
+        let entry = if let Some((path, body)) = parse_structured_write(&command) {
+            // Structured edit (millet-code): write under declared WriteWithin roots only.
+            let allowed = match step.access() {
+                Access::Writes(paths) => paths.iter().any(|p| p == &path),
+                Access::Unconfined => true,
+                Access::ReadOnly => false,
+            };
+            if !allowed {
+                AuditEntry {
+                    command,
+                    exit_code: None,
+                    stdout: Vec::new(),
+                    stderr: b"structured write path not declared in step access".to_vec(),
+                    timed_out: false,
+                    isolation: Isolation::default(),
+                    rollback,
+                }
+            } else {
+                match write_structured_file(&path, &body) {
+                    Ok(()) => AuditEntry {
+                        command,
+                        exit_code: Some(0),
+                        stdout: format!("wrote {}", path.display()).into_bytes(),
+                        stderr: Vec::new(),
+                        timed_out: false,
+                        isolation: Isolation::default(),
+                        rollback,
+                    },
+                    Err(err) => AuditEntry {
+                        command,
+                        exit_code: None,
+                        stdout: Vec::new(),
+                        stderr: err.into_bytes(),
+                        timed_out: false,
+                        isolation: Isolation::default(),
+                        rollback,
+                    },
+                }
+            }
+        } else {
+            // Commands never get network access; NetworkPolicy only governs the agent's own fetches.
+            // Fail closed when WriteWithin cannot be OS-enforced (Windows labels / Linux Landlock).
+            let strict = matches!(fs, FsAccess::WriteWithin(_));
+            let policy = Policy {
+                fs,
+                network: false,
+                strict,
+                limits: self.shared.limits,
+            };
+            let result = CommandSpec::parse(step.command())
+                .map_err(|error| format!("{error:?}"))
+                .and_then(|spec| {
+                    millet_sandbox::run(&spec, &policy).map_err(|error| format!("{error:?}"))
+                });
+            match result {
+                Ok(out) => AuditEntry {
+                    command,
+                    exit_code: out.exit_code,
+                    stdout: out.stdout,
+                    stderr: out.stderr,
+                    timed_out: out.timed_out,
+                    isolation: out.isolation,
+                    rollback,
+                },
+                Err(reason) => AuditEntry {
+                    command,
+                    exit_code: None,
+                    stdout: Vec::new(),
+                    stderr: reason.into_bytes(),
+                    timed_out: false,
+                    isolation: Isolation::default(),
+                    rollback,
+                },
+            }
         };
         self.mode.audit.entries.push(entry);
         self.mode.audit.entries.last()
@@ -316,4 +359,25 @@ fn write_root(path: &Path) -> PathBuf {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_owned(),
         _ => PathBuf::from("."),
     }
+}
+
+const STRUCTURED_WRITE: &str = "millet:write ";
+
+fn parse_structured_write(command: &str) -> Option<(PathBuf, String)> {
+    let rest = command.strip_prefix(STRUCTURED_WRITE)?;
+    let (path, body) = rest.split_once('\n')?;
+    let path = path.trim();
+    if path.is_empty() || path.contains("..") {
+        return None;
+    }
+    Some((PathBuf::from(path), body.to_owned()))
+}
+
+fn write_structured_file(path: &Path, contents: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::write(path, contents).map_err(|e| e.to_string())
 }

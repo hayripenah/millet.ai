@@ -1624,8 +1624,16 @@ dependencies = [
  "crossterm",
  "millet-brain",
  "millet-chat",
+ "millet-code",
  "millet-core",
  "ratatui",
+]
+
+[[package]]
+name = "millet-code"
+version = "0.1.0"
+dependencies = [
+ "millet-core",
 ]
 
 [[package]]

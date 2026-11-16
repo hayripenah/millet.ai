@@ -85,9 +85,11 @@ enum Args {
     Any,
     NoArgs,
     FormatOnly,
+    CargoObserve,
 }
 
 const READ_ONLY: &[(&str, Args)] = &[
+    ("cargo", Args::CargoObserve),
     ("cat", Args::Any),
     ("date", Args::FormatOnly),
     ("df", Args::Any),
@@ -111,6 +113,8 @@ const READ_ONLY: &[(&str, Args)] = &[
     ("whoami", Args::Any),
 ];
 
+const CARGO_OBSERVE: &[&str] = &["check", "test", "build", "clippy", "metadata", "tree"];
+
 // Invariant: only `new` builds this, so program and args always satisfy the read-only allowlist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadOnlyCommand(CommandSpec);
@@ -127,6 +131,11 @@ impl ReadOnlyCommand {
             Args::Any => true,
             Args::NoArgs => spec.args.is_empty(),
             Args::FormatOnly => spec.args.iter().all(|arg| arg.starts_with('+') || arg == "-u"),
+            Args::CargoObserve => spec
+                .args
+                .first()
+                .map(|sub| CARGO_OBSERVE.iter().any(|a| *a == sub.as_str()))
+                .unwrap_or(false),
         };
         if !ok {
             return Err(CommandError::Argument);

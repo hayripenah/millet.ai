@@ -16,6 +16,7 @@ millet-sandbox = { path = "crates/millet-sandbox" }
 millet-core = { path = "crates/millet-core" }
 millet-chat = { path = "crates/millet-chat" }
 millet-brain = { path = "crates/millet-brain" }
+millet-code = { path = "crates/millet-code" }
 
 [profile.release]
 lto = true

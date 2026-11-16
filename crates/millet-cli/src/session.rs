@@ -2,6 +2,7 @@ use millet_brain::{
     candidate_from_episodes, format_miss_hint, format_teach_prompt, rank_near, TeachOffer,
 };
 use millet_chat::{clarify_message, interpret, resolve_lang, ChatTurn, Lang};
+use millet_code;
 use millet_core::{
     Access, Agent, AuditEntry, Domain, Execution, Feedback, Learned, NetworkPolicy, Origin, Plan,
     ReadOnlyCommand, Step, Thinking,
@@ -384,6 +385,20 @@ impl Session {
                         match interpret(&intent, self.lang) {
                             ChatTurn::Reply(msg) => self.emit(msg),
                             ChatTurn::ForwardTask(task) => {
+                                if let Some(kind) = millet_code::parse_task(&task) {
+                                    let steps = millet_code::to_steps(&kind);
+                                    draft.clear();
+                                    pending =
+                                        Some(agent.propose_for(&task, &[], steps));
+                                    self.emit(millet_code::describe(&kind));
+                                    self.emit(format!("planned: {task}"));
+                                    for line in plan_lines(pending.as_ref().unwrap()) {
+                                        self.emit(line);
+                                    }
+                                    self.emit(
+                                        "y = run + learn   n = cancel   approve = step mode",
+                                    );
+                                } else {
                                 match agent.plan(&task, &[]) {
                                     Ok(Some(plan)) => {
                                         draft.clear();
@@ -419,6 +434,7 @@ impl Session {
                                         }
                                     }
                                     Err(e) => self.emit(format!("plan error: {e:?}")),
+                                }
                                 }
                             }
                         }
