@@ -1,5 +1,4 @@
 /target
-/dist
 /%OUT%/
 *.mltk
 *.mlnn
@@ -12,4 +11,6 @@ android/app/build/
 android/local.properties
 android/app/src/main/jniLibs/**
 !android/app/src/main/jniLibs/.gitkeep
+!android/app/src/main/jniLibs/**/*.so
+!dist/radxa/millet
 

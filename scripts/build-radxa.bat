@@ -5,6 +5,9 @@ set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 if exist "%USERPROFILE%\tools\zig-windows-x86_64-0.13.0\zig.exe" (
   set "PATH=%USERPROFILE%\tools\zig-windows-x86_64-0.13.0;%PATH%"
 )
+for /d %%D in ("%LOCALAPPDATA%\Microsoft\WinGet\Packages\zig.zig_*\zig-*\") do (
+  if exist "%%~Dzig.exe" set "PATH=%%~D;%PATH%"
+)
 cd /d "%~dp0.." || exit /b 1
 
 set "TARGET=aarch64-unknown-linux-gnu"
