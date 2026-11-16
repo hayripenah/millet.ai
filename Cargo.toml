@@ -14,6 +14,7 @@ millet-nn = { path = "crates/millet-nn" }
 millet-memory = { path = "crates/millet-memory" }
 millet-sandbox = { path = "crates/millet-sandbox" }
 millet-core = { path = "crates/millet-core" }
+millet-chat = { path = "crates/millet-chat" }
 
 [profile.release]
 lto = true

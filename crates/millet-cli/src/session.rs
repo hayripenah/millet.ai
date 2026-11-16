@@ -1,3 +1,4 @@
+use millet_chat::{clarify_message, interpret, resolve_lang, ChatTurn, Lang};
 use millet_core::{
     Access, Agent, AuditEntry, Domain, Execution, Feedback, Learned, NetworkPolicy, Origin, Plan,
     ReadOnlyCommand, Step, Thinking,
@@ -17,6 +18,7 @@ pub enum State {
 pub struct Session {
     state: Option<State>,
     log: Vec<String>,
+    lang: Lang,
 }
 
 impl Session {
@@ -28,7 +30,12 @@ impl Session {
                 pending: None,
             }),
             log: Vec::new(),
+            lang: resolve_lang(),
         }
+    }
+
+    pub fn lang(&self) -> Lang {
+        self.lang
     }
 
     pub fn take_log(&mut self) -> Vec<String> {
@@ -70,18 +77,18 @@ impl Session {
         }
     }
 
-    pub fn hint_line(&self) -> &'static str {
+    pub fn hint_line(&self) -> String {
         match self.state.as_ref() {
-            Some(State::Thinking { pending: Some(_), .. }) => {
-                "y run+learn · n cancel · approve step-mode · /help · Esc quit"
-            }
-            Some(State::Thinking { .. }) => {
-                "type a task · /observe · /help · Esc quit"
-            }
-            Some(State::Executing { .. }) => {
-                "y run+learn · n abort · step · done[+|-] · /help · Esc quit"
-            }
-            None => "Esc quit",
+            Some(State::Thinking { pending: Some(_), .. }) => match self.lang {
+                Lang::Tr => "y çalıştır+öğren · n iptal · approve adım · /help · Esc çık".into(),
+                Lang::En => "y run+learn · n cancel · approve step-mode · /help · Esc quit".into(),
+            },
+            Some(State::Thinking { .. }) => millet_chat::hint_line(self.lang),
+            Some(State::Executing { .. }) => match self.lang {
+                Lang::Tr => "y çalıştır+öğren · n abort · step · done[+|-] · /help · Esc çık".into(),
+                Lang::En => "y run+learn · n abort · step · done[+|-] · /help · Esc quit".into(),
+            },
+            None => "Esc quit".into(),
         }
     }
 
@@ -339,41 +346,46 @@ impl Session {
                         } else {
                             format!("{other} {rest}")
                         };
-                        match agent.plan(&intent, &[]) {
-                            Ok(Some(plan)) => {
-                                draft.clear();
-                                pending = Some(plan);
-                                self.emit(format!("planned: {intent}"));
-                                for line in plan_lines(pending.as_ref().unwrap()) {
-                                    self.emit(line);
-                                }
-                                self.emit("y = run + learn   n = cancel   approve = step mode");
-                            }
-                            Ok(None) => {
-                                if rest.is_empty() {
-                                    match ReadOnlyCommand::parse(other) {
-                                        Ok(ro) => match agent.observe(&ro) {
-                                            Ok(out) => self.emit_output(
-                                                out.exit_code,
-                                                &out.stdout,
-                                                &out.stderr,
-                                                out.timed_out,
-                                            ),
-                                            Err(e) => {
-                                                self.emit(format!("observe error: {e:?}"))
-                                            }
-                                        },
-                                        Err(_) => self.emit(
-                                            "no plan yet — load SLM, teach a crystal, or: observe <cmd>",
-                                        ),
+                        match interpret(&intent, self.lang) {
+                            ChatTurn::Reply(msg) => self.emit(msg),
+                            ChatTurn::ForwardTask(task) => {
+                                match agent.plan(&task, &[]) {
+                                    Ok(Some(plan)) => {
+                                        draft.clear();
+                                        pending = Some(plan);
+                                        self.emit(format!("planned: {task}"));
+                                        for line in plan_lines(pending.as_ref().unwrap()) {
+                                            self.emit(line);
+                                        }
+                                        self.emit(
+                                            "y = run + learn   n = cancel   approve = step mode",
+                                        );
                                     }
-                                } else {
-                                    self.emit(
-                                        "no plan yet — load SLM, teach a crystal, or: observe <cmd>",
-                                    );
+                                    Ok(None) => {
+                                        if rest.is_empty() {
+                                            match ReadOnlyCommand::parse(other) {
+                                                Ok(ro) => match agent.observe(&ro) {
+                                                    Ok(out) => self.emit_output(
+                                                        out.exit_code,
+                                                        &out.stdout,
+                                                        &out.stderr,
+                                                        out.timed_out,
+                                                    ),
+                                                    Err(e) => self.emit(format!(
+                                                        "observe error: {e:?}"
+                                                    )),
+                                                },
+                                                Err(_) => {
+                                                    self.emit(clarify_message(self.lang))
+                                                }
+                                            }
+                                        } else {
+                                            self.emit(clarify_message(self.lang));
+                                        }
+                                    }
+                                    Err(e) => self.emit(format!("plan error: {e:?}")),
                                 }
                             }
-                            Err(e) => self.emit(format!("plan error: {e:?}")),
                         }
                     }
                 }

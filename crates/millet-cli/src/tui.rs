@@ -1,10 +1,11 @@
 use crate::session::Session;
+use crate::theme::Theme;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::ExecutableCommand;
+use millet_chat::Lang;
 use millet_core::{Agent, Thinking};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
@@ -22,14 +23,23 @@ pub fn run(agent: Agent<Thinking>) -> io::Result<()> {
 }
 
 fn run_app(terminal: &mut DefaultTerminal, mut session: Session) -> io::Result<()> {
+    let theme = Theme::default_theme();
     let mut input = String::new();
     let mut last_input = String::new();
+    let welcome = match session.lang() {
+        Lang::Tr => "millet — bir görev yaz, veya /help",
+        Lang::En => "millet — describe a task, or /help",
+    };
+    let keys = match session.lang() {
+        Lang::Tr => "y onaylar · n iptal · Esc / Ctrl+C çıkar",
+        Lang::En => "y confirms · n cancels · Esc / Ctrl+C quits",
+    };
     let mut scrollback: Vec<ChatLine> = vec![
-        ChatLine::system("millet — describe a task, or /help for commands"),
-        ChatLine::system("y confirms a plan · n cancels · Esc / Ctrl+C quits"),
+        ChatLine::system(welcome),
+        ChatLine::system(keys),
     ];
     loop {
-        terminal.draw(|frame| draw(frame, &session, &input, &scrollback))?;
+        terminal.draw(|frame| draw(frame, &theme, &session, &input, &scrollback))?;
         let Event::Key(key) = event::read()? else {
             continue;
         };
@@ -41,7 +51,10 @@ fn run_app(terminal: &mut DefaultTerminal, mut session: Session) -> io::Result<(
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
             KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 scrollback.clear();
-                scrollback.push(ChatLine::system("cleared"));
+                scrollback.push(ChatLine::system(match session.lang() {
+                    Lang::Tr => "temizlendi",
+                    Lang::En => "cleared",
+                }));
             }
             KeyCode::Up => {
                 if input.is_empty() && !last_input.is_empty() {
@@ -58,7 +71,7 @@ fn run_app(terminal: &mut DefaultTerminal, mut session: Session) -> io::Result<(
                 scrollback.push(ChatLine::user(line.clone()));
                 let quit = session.dispatch(&line);
                 for msg in session.take_log() {
-                    scrollback.push(ChatLine::agent(msg));
+                    scrollback.push(classify_agent_line(&msg));
                 }
                 trim_scrollback(&mut scrollback, 400);
                 if quit {
@@ -75,6 +88,31 @@ fn run_app(terminal: &mut DefaultTerminal, mut session: Session) -> io::Result<(
     Ok(())
 }
 
+fn classify_agent_line(msg: &str) -> ChatLine {
+    let planish = msg.starts_with("planned:")
+        || msg.starts_with("origin=")
+        || msg.starts_with("  [")
+        || msg.starts_with("y = ")
+        || msg.starts_with("learned=")
+        || msg.starts_with("mode=")
+        || msg.starts_with('$')
+        || msg.starts_with("exit=")
+        || msg.starts_with("ok")
+        || msg.starts_with("failed")
+        || msg.starts_with("draft ")
+        || msg.starts_with("pending ")
+        || msg.starts_with("approved")
+        || msg.starts_with("cancelled")
+        || msg.starts_with("ask:")
+        || msg.starts_with("cmds:")
+        || msg.starts_with("exec:");
+    if planish {
+        ChatLine::agent(msg.to_owned())
+    } else {
+        ChatLine::reply(msg.to_owned())
+    }
+}
+
 fn trim_scrollback(scrollback: &mut Vec<ChatLine>, max: usize) {
     if scrollback.len() > max {
         let drop_n = scrollback.len() - max;
@@ -86,6 +124,7 @@ fn trim_scrollback(scrollback: &mut Vec<ChatLine>, max: usize) {
 enum ChatLine {
     User(String),
     Agent(String),
+    Reply(String),
     System(String),
 }
 
@@ -96,29 +135,39 @@ impl ChatLine {
     fn agent(s: impl Into<String>) -> Self {
         Self::Agent(s.into())
     }
+    fn reply(s: impl Into<String>) -> Self {
+        Self::Reply(s.into())
+    }
     fn system(s: impl Into<String>) -> Self {
         Self::System(s.into())
     }
 
-    fn as_list_item(&self) -> ListItem<'_> {
+    fn as_list_item<'a>(&'a self, theme: &Theme) -> ListItem<'a> {
         match self {
             Self::User(s) => ListItem::new(Line::from(vec![
-                Span::styled("you  ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                Span::styled("you  ", theme.user()),
                 Span::raw(s.as_str()),
             ])),
             Self::Agent(s) => ListItem::new(Line::from(vec![
-                Span::styled("  ·  ", Style::default().fg(Color::DarkGray)),
-                Span::raw(s.as_str()),
+                Span::styled("  ·  ", theme.agent()),
+                Span::styled(s.as_str(), theme.agent()),
             ])),
-            Self::System(s) => ListItem::new(Line::from(Span::styled(
-                s.as_str(),
-                Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
-            ))),
+            Self::Reply(s) => ListItem::new(Line::from(vec![
+                Span::styled("mil  ", theme.prompt()),
+                Span::styled(s.as_str(), theme.reply()),
+            ])),
+            Self::System(s) => ListItem::new(Line::from(Span::styled(s.as_str(), theme.system()))),
         }
     }
 }
 
-fn draw(frame: &mut Frame, session: &Session, input: &str, scrollback: &[ChatLine]) {
+fn draw(
+    frame: &mut Frame,
+    theme: &Theme,
+    session: &Session,
+    input: &str,
+    scrollback: &[ChatLine],
+) {
     let show_plan = session.has_pending() || !session.is_thinking();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -143,17 +192,11 @@ fn draw(frame: &mut Frame, session: &Session, input: &str, scrollback: &[ChatLin
         .split(frame.area());
 
     let status = Paragraph::new(Line::from(vec![
-        Span::styled(
-            " millet.ai ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(" millet.ai ", theme.brand()),
         Span::raw(" "),
         Span::raw(session.status_line()),
     ]))
-    .block(Block::default().borders(Borders::ALL));
+    .block(Block::default().borders(Borders::ALL).border_style(theme.border()));
     frame.render_widget(status, chunks[0]);
 
     let chat_area = chunks[1];
@@ -165,12 +208,17 @@ fn draw(frame: &mut Frame, session: &Session, input: &str, scrollback: &[ChatLin
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
-        .map(ChatLine::as_list_item)
+        .map(|line| line.as_list_item(theme))
         .collect();
+    let chat_title = match session.lang() {
+        Lang::Tr => "sohbet",
+        Lang::En => "chat",
+    };
     let chat = List::new(chat_items).block(
         Block::default()
             .borders(Borders::ALL)
-            .title("chat"),
+            .border_style(theme.border())
+            .title(chat_title),
     );
     frame.render_widget(chat, chat_area);
 
@@ -180,37 +228,63 @@ fn draw(frame: &mut Frame, session: &Session, input: &str, scrollback: &[ChatLin
             .into_iter()
             .map(ListItem::new)
             .collect();
-        let title = if session.is_thinking() {
-            "plan (y / n)"
+        let executing = !session.is_thinking();
+        let pending = session.has_pending();
+        let title = if executing {
+            match session.lang() {
+                Lang::Tr => "plan · çalışıyor",
+                Lang::En => "plan · executing",
+            }
         } else {
-            "plan · executing"
+            match session.lang() {
+                Lang::Tr => "plan (y / n)",
+                Lang::En => "plan (y / n)",
+            }
         };
-        let plan = List::new(steps).block(Block::default().borders(Borders::ALL).title(title));
+        let plan = List::new(steps).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(theme.plan_title(pending, executing))
+                .title(Span::styled(title, theme.plan_title(pending, executing))),
+        );
         frame.render_widget(plan, chunks[2]);
         (3usize, 4usize)
     } else {
         (2usize, 3usize)
     };
 
-    render_hint(frame, chunks[hint_idx], session.hint_line());
-    render_input(frame, chunks[input_idx], session.input_prompt(), input);
+    render_hint(frame, chunks[hint_idx], theme, &session.hint_line());
+    render_input(frame, chunks[input_idx], theme, session.input_prompt(), input, session.lang());
 }
 
-fn render_hint(frame: &mut Frame, area: Rect, hint: &str) {
-    let hint = Paragraph::new(Line::from(Span::styled(
-        format!(" {hint}"),
-        Style::default().fg(Color::DarkGray),
-    )));
+fn render_hint(frame: &mut Frame, area: Rect, theme: &Theme, hint: &str) {
+    let hint = Paragraph::new(Line::from(Span::styled(format!(" {hint}"), theme.hint())));
     frame.render_widget(hint, area);
 }
 
-fn render_input(frame: &mut Frame, area: Rect, prompt: &str, input: &str) {
+fn render_input(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    prompt: &str,
+    input: &str,
+    lang: Lang,
+) {
+    let title = match lang {
+        Lang::Tr => "girdi",
+        Lang::En => "input",
+    };
     let input_line = Paragraph::new(Line::from(vec![
-        Span::styled(prompt, Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+        Span::styled(prompt, theme.prompt()),
         Span::raw(input),
-        Span::styled("█", Style::default().fg(Color::Gray)),
+        Span::styled("█", theme.cursor()),
     ]))
     .wrap(Wrap { trim: false })
-    .block(Block::default().borders(Borders::ALL).title("input"));
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border())
+            .title(title),
+    );
     frame.render_widget(input_line, area);
 }

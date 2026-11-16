@@ -3,6 +3,7 @@
 mod args;
 mod repl;
 mod session;
+mod theme;
 mod tui;
 
 use args::{Command, InitSlmArgs, ReplArgs, UiMode};
@@ -113,7 +114,7 @@ fn run_ui(args: ReplArgs) -> Result<(), ExitCode> {
             env!("CARGO_PKG_VERSION"),
             args.db.display()
         );
-        println!("describe a task, or type help  (y/n approve · /cmd)");
+        println!("görev yaz veya help  (y/n · /cmd · MILLET_LANG=en)");
         repl::run(agent).map_err(|e| {
             eprintln!("{e}");
             ExitCode::from(1)

@@ -1605,10 +1605,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "millet-chat"
+version = "0.1.0"
+
+[[package]]
 name = "millet-cli"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "millet-chat",
  "millet-core",
  "ratatui",
 ]
