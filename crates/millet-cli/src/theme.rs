@@ -2,11 +2,17 @@ use ratatui::style::{Color, Modifier, Style};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
-    pub brand_fg: Color,
-    pub brand_bg: Color,
+    pub title: Color,
+    pub subtitle: Color,
+    pub status: Color,
+    pub command: Color,
+    pub flag: Color,
+    pub value: Color,
+    pub text: Color,
+    pub menu_desc: Color,
     pub user: Color,
-    pub agent: Color,
     pub reply: Color,
+    pub agent: Color,
     pub system: Color,
     pub prompt: Color,
     pub cursor: Color,
@@ -14,22 +20,30 @@ pub struct Palette {
     pub plan_ready: Color,
     pub plan_run: Color,
     pub border: Color,
+    pub input_border: Color,
 }
 
 impl Palette {
     pub const DEFAULT: Self = Self {
-        brand_fg: Color::Rgb(16, 24, 32),
-        brand_bg: Color::Rgb(110, 231, 183),
+        title: Color::Rgb(110, 231, 183),
+        subtitle: Color::Rgb(148, 163, 184),
+        status: Color::Rgb(100, 116, 139),
+        command: Color::Rgb(125, 211, 252),
+        flag: Color::Rgb(251, 191, 36),
+        value: Color::Rgb(167, 139, 250),
+        text: Color::Rgb(248, 250, 252),
+        menu_desc: Color::Rgb(203, 213, 225),
         user: Color::Rgb(125, 211, 252),
-        agent: Color::Rgb(148, 163, 184),
         reply: Color::Rgb(226, 232, 240),
+        agent: Color::Rgb(148, 163, 184),
         system: Color::Rgb(100, 116, 139),
         prompt: Color::Rgb(52, 211, 153),
-        cursor: Color::Rgb(148, 163, 184),
+        cursor: Color::Rgb(167, 139, 250),
         hint: Color::Rgb(100, 116, 139),
         plan_ready: Color::Rgb(251, 191, 36),
         plan_run: Color::Rgb(52, 211, 153),
-        border: Color::Rgb(71, 85, 105),
+        border: Color::Rgb(51, 65, 85),
+        input_border: Color::Rgb(129, 140, 248),
     };
 }
 
@@ -45,11 +59,40 @@ impl Theme {
         }
     }
 
-    pub fn brand(&self) -> Style {
+    pub fn title(&self) -> Style {
         Style::default()
-            .fg(self.palette.brand_fg)
-            .bg(self.palette.brand_bg)
+            .fg(self.palette.title)
             .add_modifier(Modifier::BOLD)
+    }
+
+    pub fn subtitle(&self) -> Style {
+        Style::default().fg(self.palette.subtitle)
+    }
+
+    pub fn status(&self) -> Style {
+        Style::default().fg(self.palette.status)
+    }
+
+    pub fn command(&self) -> Style {
+        Style::default()
+            .fg(self.palette.command)
+            .add_modifier(Modifier::BOLD)
+    }
+
+    pub fn flag(&self) -> Style {
+        Style::default().fg(self.palette.flag)
+    }
+
+    pub fn value(&self) -> Style {
+        Style::default().fg(self.palette.value)
+    }
+
+    pub fn text(&self) -> Style {
+        Style::default().fg(self.palette.text)
+    }
+
+    pub fn menu_desc(&self) -> Style {
+        Style::default().fg(self.palette.menu_desc)
     }
 
     pub fn user(&self) -> Style {
@@ -58,12 +101,12 @@ impl Theme {
             .add_modifier(Modifier::BOLD)
     }
 
-    pub fn agent(&self) -> Style {
-        Style::default().fg(self.palette.agent)
-    }
-
     pub fn reply(&self) -> Style {
         Style::default().fg(self.palette.reply)
+    }
+
+    pub fn agent(&self) -> Style {
+        Style::default().fg(self.palette.agent)
     }
 
     pub fn system(&self) -> Style {
@@ -99,5 +142,9 @@ impl Theme {
 
     pub fn border(&self) -> Style {
         Style::default().fg(self.palette.border)
+    }
+
+    pub fn input_border(&self) -> Style {
+        Style::default().fg(self.palette.input_border)
     }
 }

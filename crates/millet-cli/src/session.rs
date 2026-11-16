@@ -1,3 +1,4 @@
+use crate::syntax::{self, command_menu, SlashCmd};
 use millet_brain::{
     candidate_from_episodes, format_miss_hint, format_teach_prompt, rank_near, TeachOffer,
 };
@@ -24,6 +25,7 @@ pub struct Session {
     log: Vec<String>,
     lang: Lang,
     teach_offer: Option<TeachOffer>,
+    turns: u32,
 }
 
 impl Session {
@@ -37,9 +39,11 @@ impl Session {
             log: Vec::new(),
             lang: resolve_lang(),
             teach_offer: None,
+            turns: 0,
         }
     }
 
+    #[allow(dead_code)]
     pub fn lang(&self) -> Lang {
         self.lang
     }
@@ -85,16 +89,16 @@ impl Session {
 
     pub fn hint_line(&self) -> String {
         match self.state.as_ref() {
-            Some(State::Thinking { pending: Some(_), .. }) => match self.lang {
-                Lang::Tr => "y çalıştır+öğren · n iptal · approve adım · /help · Esc çık".into(),
-                Lang::En => "y run+learn · n cancel · approve step-mode · /help · Esc quit".into(),
-            },
-            Some(State::Thinking { .. }) => millet_chat::hint_line(self.lang),
-            Some(State::Executing { .. }) => match self.lang {
-                Lang::Tr => "y çalıştır+öğren · n abort · step · done[+|-] · /help · Esc çık".into(),
-                Lang::En => "y run+learn · n abort · step · done[+|-] · /help · Esc quit".into(),
-            },
-            None => "Esc quit".into(),
+            Some(State::Thinking { pending: Some(_), .. }) => {
+                "y/n or /yes /no · /approve step-mode · /help · ctrl+c exit".into()
+            }
+            Some(State::Thinking { .. }) => {
+                "type a task · /help · y/n approve · ctrl+c exit".into()
+            }
+            Some(State::Executing { .. }) => {
+                "/yes run+learn · /no abort · /step · /done --feedback + · ctrl+c exit".into()
+            }
+            None => "ctrl+c exit".into(),
         }
     }
 
@@ -105,7 +109,7 @@ impl Session {
                 pending: Some(_),
                 ..
             })
-        )
+        ) || self.teach_offer.is_some()
     }
 
     pub fn input_prompt(&self) -> &'static str {
@@ -153,25 +157,79 @@ impl Session {
         matches!(self.state, Some(State::Thinking { .. }))
     }
 
+    pub fn show_home_menu(&self) -> bool {
+        match &self.state {
+            Some(State::Thinking {
+                pending: None,
+                draft,
+                ..
+            }) => draft.is_empty() && self.teach_offer.is_none() && self.turns < 2,
+            _ => false,
+        }
+    }
+
     fn emit(&mut self, line: impl Into<String>) {
         self.log.push(line.into());
     }
 
+    fn emit_help(&mut self) {
+        self.emit("Describe a task in plain language, or use /commands with --flags.");
+        self.emit("Approve shortcuts: y / n   (also /yes /no)");
+        for entry in command_menu() {
+            if entry.flags.is_empty() {
+                self.emit(format!("  {:<12} {}", entry.cmd, entry.desc));
+            } else {
+                self.emit(format!(
+                    "  {:<12} {}  {}",
+                    entry.cmd, entry.desc, entry.flags
+                ));
+            }
+        }
+    }
+
     // Returns true when the session should exit.
     pub fn dispatch(&mut self, line: &str) -> bool {
-        let line = line.strip_prefix('/').unwrap_or(line).trim();
+        let line = line.trim();
         if line.is_empty() {
             return false;
         }
-        let (cmd, rest) = split_cmd(line);
-        match cmd {
+        self.turns = self.turns.saturating_add(1);
+
+        if line.starts_with('/') {
+            match syntax::parse_slash(line) {
+                Ok(cmd) => return self.dispatch_slash(cmd),
+                Err(e) => {
+                    self.emit(e);
+                    return false;
+                }
+            }
+        }
+
+        // Approve aliases without slash (only when something is pending).
+        let lower = line.to_ascii_lowercase();
+        let alias = matches!(lower.as_str(), "y" | "yes" | "n" | "no");
+        let can_alias = self.has_pending()
+            || matches!(self.state, Some(State::Executing { .. }));
+        if alias && can_alias {
+            let name = match lower.as_str() {
+                "y" | "yes" => "yes",
+                _ => "no",
+            };
+            return self.dispatch_slash(SlashCmd {
+                name: name.into(),
+                flags: Default::default(),
+            });
+        }
+
+        // Free-form: chat / code / plan (not a system command).
+        self.dispatch_freeform(line)
+    }
+
+    fn dispatch_slash(&mut self, cmd: SlashCmd) -> bool {
+        match cmd.name.as_str() {
             "q" | "quit" | "exit" => return true,
             "help" | "?" => {
-                self.emit("ask: type a task in plain language (Enter plans it; y runs, n cancels)");
-                self.emit(
-                    "cmds: status observe fetch allow deny add write raw clear show propose plan approve",
-                );
-                self.emit("exec: y/run step rollback done[+|-|0]  |  /cmd works too  |  quit");
+                self.emit_help();
                 return false;
             }
             _ => {}
@@ -183,83 +241,79 @@ impl Session {
                 mut draft,
                 mut pending,
             }) => {
-                match cmd {
+                match cmd.name.as_str() {
                     "status" => self.emit(self_status_thinking(&agent, &draft, pending.is_some())),
-                    "allow" => {
-                        if rest.is_empty() {
-                            self.emit("usage: allow <host>");
-                        } else if agent.allow_host(rest).is_ok() {
-                            self.emit(format!("net={}", net_label(agent.policy())));
-                        } else {
-                            self.emit(format!("invalid host: {rest}"));
+                    "allow" => match cmd.require("host") {
+                        Ok(host) => {
+                            if agent.allow_host(host).is_ok() {
+                                self.emit(format!("net={}", net_label(agent.policy())));
+                            } else {
+                                self.emit(format!("invalid host: {host}"));
+                            }
                         }
-                    }
+                        Err(e) => self.emit(format!("{e}  (usage: /allow --host example.com)")),
+                    },
                     "deny" => {
                         agent.disable_network();
                         self.emit(format!("net={}", net_label(agent.policy())));
                     }
-                    "fetch" => {
-                        if rest.is_empty() {
-                            self.emit("usage: fetch <url>");
-                        } else {
-                            match agent.fetch(rest) {
-                                Ok(resp) => {
-                                    self.emit(format!(
-                                        "status={} type={:?} bytes={}",
-                                        resp.status,
-                                        resp.content_type,
-                                        resp.body.len()
-                                    ));
-                                    self.emit(String::from_utf8_lossy(&resp.body).into_owned());
-                                }
-                                Err(e) => self.emit(format!("fetch error: {e:?}")),
+                    "fetch" => match cmd.require("url") {
+                        Ok(url) => match agent.fetch(url) {
+                            Ok(resp) => {
+                                self.emit(format!(
+                                    "status={} type={:?} bytes={}",
+                                    resp.status,
+                                    resp.content_type,
+                                    resp.body.len()
+                                ));
+                                self.emit(String::from_utf8_lossy(&resp.body).into_owned());
                             }
-                        }
-                    }
-                    "observe" => {
-                        if rest.is_empty() {
-                            self.emit("usage: observe <read-only-command>");
-                        } else {
-                            match ReadOnlyCommand::parse(rest) {
-                                Ok(ro) => match agent.observe(&ro) {
-                                    Ok(out) => self.emit_output(
-                                        out.exit_code,
-                                        &out.stdout,
-                                        &out.stderr,
-                                        out.timed_out,
-                                    ),
-                                    Err(e) => self.emit(format!("observe error: {e:?}")),
-                                },
-                                Err(e) => self.emit(format!("not read-only: {e:?}")),
-                            }
-                        }
-                    }
-                    "add" => {
-                        if rest.is_empty() {
-                            self.emit("usage: add <command>");
-                        } else {
-                            draft.push(Step::new(rest));
+                            Err(e) => self.emit(format!("fetch error: {e:?}")),
+                        },
+                        Err(e) => self.emit(format!("{e}  (usage: /fetch --url https://…)")),
+                    },
+                    "observe" => match cmd.require("cmd") {
+                        Ok(c) => match ReadOnlyCommand::parse(c) {
+                            Ok(ro) => match agent.observe(&ro) {
+                                Ok(out) => self.emit_output(
+                                    out.exit_code,
+                                    &out.stdout,
+                                    &out.stderr,
+                                    out.timed_out,
+                                ),
+                                Err(e) => self.emit(format!("observe error: {e:?}")),
+                            },
+                            Err(e) => self.emit(format!("not read-only: {e:?}")),
+                        },
+                        Err(e) => self.emit(format!("{e}  (usage: /observe --cmd whoami)")),
+                    },
+                    "add" => match cmd.require("cmd") {
+                        Ok(c) => {
+                            draft.push(Step::new(c));
                             self.emit(format!("draft +1 ({})", draft.len()));
                         }
-                    }
-                    "write" => match split_once(rest) {
-                        Some((path, command)) if !command.is_empty() => {
-                            draft.push(Step::new(command).writes(path));
+                        Err(e) => self.emit(format!("{e}  (usage: /add --cmd whoami)")),
+                    },
+                    "write" => match (cmd.require("path"), cmd.require("cmd")) {
+                        (Ok(path), Ok(c)) => {
+                            draft.push(Step::new(c).writes(path));
                             self.emit(format!("draft +1 write ({})", draft.len()));
                         }
-                        _ => self.emit("usage: write <path> <command>"),
+                        (Err(e), _) | (_, Err(e)) => {
+                            self.emit(format!("{e}  (usage: /write --path out.txt --cmd …)"))
+                        }
                     },
-                    "raw" => {
-                        if rest.is_empty() {
-                            self.emit("usage: raw <command>");
-                        } else {
-                            draft.push(Step::new(rest).unconfined());
+                    "raw" => match cmd.require("cmd") {
+                        Ok(c) => {
+                            draft.push(Step::new(c).unconfined());
                             self.emit(format!("draft +1 unconfined ({})", draft.len()));
                         }
-                    }
+                        Err(e) => self.emit(format!("{e}  (usage: /raw --cmd …)")),
+                    },
                     "clear" => {
                         draft.clear();
                         pending = None;
+                        self.teach_offer = None;
                         self.emit("cleared");
                     }
                     "show" => {
@@ -269,13 +323,13 @@ impl Session {
                     }
                     "propose" => {
                         if draft.is_empty() {
-                            self.emit("draft empty; use add/write/raw first");
+                            self.emit("draft empty; use /add --cmd … first");
                         } else {
                             let steps = std::mem::take(&mut draft);
-                            pending = Some(if rest.is_empty() {
-                                agent.propose(steps)
-                            } else {
-                                agent.propose_for(rest, &[], steps)
+                            let intent = cmd.flag("intent");
+                            pending = Some(match intent {
+                                Some(i) => agent.propose_for(i, &[], steps),
+                                None => agent.propose(steps),
                             });
                             self.emit("pending plan ready");
                             for line in plan_lines(pending.as_ref().unwrap()) {
@@ -283,161 +337,52 @@ impl Session {
                             }
                         }
                     }
-                    "plan" => {
-                        if rest.is_empty() {
-                            self.emit("usage: plan <intent>");
-                        } else {
-                            match agent.plan(rest, &[]) {
-                                Ok(Some(plan)) => {
-                                    pending = Some(plan);
-                                    for line in plan_lines(pending.as_ref().unwrap()) {
-                                        self.emit(line);
-                                    }
+                    "plan" => match cmd.require("intent") {
+                        Ok(intent) => match agent.plan(intent, &[]) {
+                            Ok(Some(plan)) => {
+                                pending = Some(plan);
+                                for line in plan_lines(pending.as_ref().unwrap()) {
+                                    self.emit(line);
                                 }
-                                Ok(None) => self.emit("no crystal/model match"),
-                                Err(e) => self.emit(format!("plan error: {e:?}")),
                             }
-                        }
-                    }
+                            Ok(None) => self.emit_plan_miss(&agent, intent),
+                            Err(e) => self.emit(format!("plan error: {e:?}")),
+                        },
+                        Err(e) => self.emit(format!("{e}  (usage: /plan --intent \"…\")")),
+                    },
                     "approve" => match pending.take() {
                         Some(plan) => {
                             draft.clear();
+                            self.teach_offer = None;
                             self.state = Some(State::Executing {
                                 agent: agent.into_execution(plan.approve()),
                             });
-                            self.emit("approved — run / y to execute, n to abort");
+                            self.emit("approved — /run or /yes to execute, /no to abort");
                             return false;
                         }
                         None => self.emit("no pending plan"),
                     },
-                    "y" | "yes" => {
-                        if let Some(plan) = pending.take() {
-                            self.teach_offer = None;
-                            draft.clear();
-                            let mut exec = agent.into_execution(plan.approve());
-                            let ok = exec.run();
-                            for entry in exec.audit().entries() {
-                                self.emit_entry(entry);
-                            }
-                            self.emit(if ok { "ok" } else { "failed" });
-                            let feedback = if ok {
-                                Feedback::Positive
-                            } else {
-                                Feedback::Negative
-                            };
-                            let done = exec.conclude(feedback);
-                            self.emit(format!("learned={}", format_learned(&done.learned)));
-                            self.state = Some(State::Thinking {
-                                agent: done.agent,
-                                draft: Vec::new(),
-                                pending: None,
-                            });
-                            return false;
-                        }
-                        if let Some(offer) = self.teach_offer.take() {
-                            let steps: Vec<Step> =
-                                offer.commands.iter().map(|c| Step::new(c.as_str())).collect();
-                            match agent.teach(&offer.name, steps) {
-                                Ok(learned) => {
-                                    self.emit(format!(
-                                        "taught={} name={}",
-                                        format_learned(&Ok(learned)),
-                                        offer.name
-                                    ));
-                                }
-                                Err(e) => self.emit(format!("teach error: {e:?}")),
-                            }
-                            self.state = Some(State::Thinking {
-                                agent,
-                                draft,
-                                pending,
-                            });
-                            return false;
-                        }
-                        self.emit("nothing pending — describe a task first");
-                        self.state = Some(State::Thinking {
-                            agent,
-                            draft,
-                            pending,
-                        });
-                        return false;
+                    "yes" => {
+                        return self.thinking_yes(agent, draft, pending);
                     }
-                    "n" | "no" => {
+                    "no" => {
                         if pending.is_some() {
                             pending = None;
                             draft.clear();
                             self.emit("cancelled");
                         } else if self.teach_offer.take().is_some() {
-                            self.emit(match self.lang {
-                                Lang::Tr => "öğretme önerisi geçildi",
-                                Lang::En => "teach offer skipped",
-                            });
+                            self.emit("teach offer skipped");
                         } else {
-                            self.emit("cancelled");
+                            self.emit("nothing to cancel");
                         }
                     }
+                    "run" | "step" | "rollback" | "done" => {
+                        self.emit("wrong mode: approve a plan first (/approve or /yes)");
+                    }
                     other => {
-                        let intent = if rest.is_empty() {
-                            other.to_owned()
-                        } else {
-                            format!("{other} {rest}")
-                        };
-                        match interpret(&intent, self.lang) {
-                            ChatTurn::Reply(msg) => self.emit(msg),
-                            ChatTurn::ForwardTask(task) => {
-                                if let Some(kind) = millet_code::parse_task(&task) {
-                                    let steps = millet_code::to_steps(&kind);
-                                    draft.clear();
-                                    pending =
-                                        Some(agent.propose_for(&task, &[], steps));
-                                    self.emit(millet_code::describe(&kind));
-                                    self.emit(format!("planned: {task}"));
-                                    for line in plan_lines(pending.as_ref().unwrap()) {
-                                        self.emit(line);
-                                    }
-                                    self.emit(
-                                        "y = run + learn   n = cancel   approve = step mode",
-                                    );
-                                } else {
-                                match agent.plan(&task, &[]) {
-                                    Ok(Some(plan)) => {
-                                        draft.clear();
-                                        pending = Some(plan);
-                                        self.emit(format!("planned: {task}"));
-                                        for line in plan_lines(pending.as_ref().unwrap()) {
-                                            self.emit(line);
-                                        }
-                                        self.emit(
-                                            "y = run + learn   n = cancel   approve = step mode",
-                                        );
-                                    }
-                                    Ok(None) => {
-                                        if rest.is_empty() {
-                                            match ReadOnlyCommand::parse(other) {
-                                                Ok(ro) => match agent.observe(&ro) {
-                                                    Ok(out) => self.emit_output(
-                                                        out.exit_code,
-                                                        &out.stdout,
-                                                        &out.stderr,
-                                                        out.timed_out,
-                                                    ),
-                                                    Err(e) => self.emit(format!(
-                                                        "observe error: {e:?}"
-                                                    )),
-                                                },
-                                                Err(_) => {
-                                                    self.emit_plan_miss(&agent, &task);
-                                                }
-                                            }
-                                        } else {
-                                            self.emit_plan_miss(&agent, &task);
-                                        }
-                                    }
-                                    Err(e) => self.emit(format!("plan error: {e:?}")),
-                                }
-                                }
-                            }
-                        }
+                        self.emit(format!(
+                            "unknown command /{other} — try /help (commands require / and --flags)"
+                        ));
                     }
                 }
                 if self.state.is_none() {
@@ -450,7 +395,7 @@ impl Session {
                 false
             }
             Some(State::Executing { mut agent }) => {
-                match cmd {
+                match cmd.name.as_str() {
                     "status" => self.emit(format!(
                         "mode=execution  slm={}  steps={}  audit={}  tokens={}",
                         slm_label(&agent),
@@ -467,29 +412,34 @@ impl Session {
                         Some(entry) => self.emit_entry(entry),
                         None => self.emit("no more steps"),
                     },
-                    "y" | "yes" | "run" => {
+                    "run" => {
                         let ok = agent.run();
                         for entry in agent.audit().entries() {
                             self.emit_entry(entry);
                         }
                         self.emit(if ok { "ok" } else { "failed" });
-                        if cmd == "y" || cmd == "yes" {
-                            let feedback = if ok {
-                                Feedback::Positive
-                            } else {
-                                Feedback::Negative
-                            };
-                            let done = agent.conclude(feedback);
-                            self.emit(format!("learned={}", format_learned(&done.learned)));
-                            self.state = Some(State::Thinking {
-                                agent: done.agent,
-                                draft: Vec::new(),
-                                pending: None,
-                            });
-                            return false;
-                        }
                     }
-                    "n" | "no" => {
+                    "yes" => {
+                        let ok = agent.run();
+                        for entry in agent.audit().entries() {
+                            self.emit_entry(entry);
+                        }
+                        self.emit(if ok { "ok" } else { "failed" });
+                        let feedback = if ok {
+                            Feedback::Positive
+                        } else {
+                            Feedback::Negative
+                        };
+                        let done = agent.conclude(feedback);
+                        self.emit(format!("learned={}", format_learned(&done.learned)));
+                        self.state = Some(State::Thinking {
+                            agent: done.agent,
+                            draft: Vec::new(),
+                            pending: None,
+                        });
+                        return false;
+                    }
+                    "no" => {
                         let report = agent.rollback();
                         self.emit(format!(
                             "aborted rollback restored={} failed={}",
@@ -510,19 +460,14 @@ impl Session {
                             report.restored, report.failed
                         ));
                     }
-                    "done" | "done+" | "done-" | "done0" => {
-                        let token = match cmd {
-                            "done+" => "+",
-                            "done-" => "-",
-                            "done0" => "0",
-                            _ => rest,
-                        };
+                    "done" => {
+                        let token = cmd.flag("feedback").unwrap_or("0");
                         let feedback = match token {
                             "+" | "pos" | "good" => Feedback::Positive,
                             "-" | "neg" | "bad" => Feedback::Negative,
-                            "" | "0" | "none" => Feedback::None,
+                            "0" | "none" => Feedback::None,
                             _ => {
-                                self.emit("usage: done [+|-|0]");
+                                self.emit("usage: /done --feedback +|-|0");
                                 self.state = Some(State::Executing { agent });
                                 return false;
                             }
@@ -536,13 +481,138 @@ impl Session {
                         });
                         return false;
                     }
-                    other => self.emit(format!("unknown / wrong mode: {other} (try help)")),
+                    other => self.emit(format!(
+                        "unknown / wrong mode: /{other} (try /help)"
+                    )),
                 }
                 self.state = Some(State::Executing { agent });
                 false
             }
             None => false,
         }
+    }
+
+    fn thinking_yes(
+        &mut self,
+        agent: Agent<Thinking>,
+        draft: Vec<Step>,
+        mut pending: Option<Plan>,
+    ) -> bool {
+        if let Some(plan) = pending.take() {
+            self.teach_offer = None;
+            let mut exec = agent.into_execution(plan.approve());
+            let ok = exec.run();
+            for entry in exec.audit().entries() {
+                self.emit_entry(entry);
+            }
+            self.emit(if ok { "ok" } else { "failed" });
+            let feedback = if ok {
+                Feedback::Positive
+            } else {
+                Feedback::Negative
+            };
+            let done = exec.conclude(feedback);
+            self.emit(format!("learned={}", format_learned(&done.learned)));
+            self.state = Some(State::Thinking {
+                agent: done.agent,
+                draft: Vec::new(),
+                pending: None,
+            });
+            return false;
+        }
+        if let Some(offer) = self.teach_offer.take() {
+            let mut agent = agent;
+            let steps: Vec<Step> = offer.commands.iter().map(|c| Step::new(c.as_str())).collect();
+            match agent.teach(&offer.name, steps) {
+                Ok(learned) => {
+                    self.emit(format!(
+                        "taught={} name={}",
+                        format_learned(&Ok(learned)),
+                        offer.name
+                    ));
+                }
+                Err(e) => self.emit(format!("teach error: {e:?}")),
+            }
+            self.state = Some(State::Thinking {
+                agent,
+                draft,
+                pending,
+            });
+            return false;
+        }
+        self.emit("nothing pending — describe a task first");
+        self.state = Some(State::Thinking {
+            agent,
+            draft,
+            pending,
+        });
+        false
+    }
+
+    fn dispatch_freeform(&mut self, line: &str) -> bool {
+        let taken = self.state.take();
+        let Some(State::Thinking {
+            mut agent,
+            mut draft,
+            mut pending,
+        }) = taken
+        else {
+            self.state = taken;
+            self.emit("free-form tasks only in thinking mode — use /yes /no /run /step");
+            return false;
+        };
+
+        match interpret(line, self.lang) {
+            ChatTurn::Reply(msg) => self.emit(msg),
+            ChatTurn::ForwardTask(task) => {
+                if let Some(kind) = millet_code::parse_task(&task) {
+                    let steps = millet_code::to_steps(&kind);
+                    draft.clear();
+                    pending = Some(agent.propose_for(&task, &[], steps));
+                    self.emit(millet_code::describe(&kind));
+                    self.emit(format!("planned: {task}"));
+                    for line in plan_lines(pending.as_ref().unwrap()) {
+                        self.emit(line);
+                    }
+                    self.emit("y = run + learn   n = cancel   /approve = step mode");
+                } else {
+                    match agent.plan(&task, &[]) {
+                        Ok(Some(plan)) => {
+                            draft.clear();
+                            pending = Some(plan);
+                            self.emit(format!("planned: {task}"));
+                            for line in plan_lines(pending.as_ref().unwrap()) {
+                                self.emit(line);
+                            }
+                            self.emit("y = run + learn   n = cancel   /approve = step mode");
+                        }
+                        Ok(None) => {
+                            if let Ok(ro) = ReadOnlyCommand::parse(line) {
+                                match agent.observe(&ro) {
+                                    Ok(out) => self.emit_output(
+                                        out.exit_code,
+                                        &out.stdout,
+                                        &out.stderr,
+                                        out.timed_out,
+                                    ),
+                                    Err(e) => self.emit(format!("observe error: {e:?}")),
+                                }
+                            } else {
+                                self.emit_plan_miss(&agent, &task);
+                            }
+                        }
+                        Err(e) => self.emit(format!("plan error: {e:?}")),
+                    }
+                }
+            }
+        }
+
+        self.state = Some(State::Thinking {
+            agent,
+            draft,
+            pending,
+        });
+        false
     }
 
     fn emit_output(&mut self, exit: Option<i32>, stdout: &[u8], stderr: &[u8], timed_out: bool) {
@@ -623,26 +693,14 @@ fn slm_label(agent: &Agent<impl millet_core::Mode>) -> &'static str {
     }
 }
 
-fn split_cmd(line: &str) -> (&str, &str) {
-    match line.split_once(char::is_whitespace) {
-        Some((cmd, rest)) => (cmd, rest.trim_start()),
-        None => (line, ""),
-    }
-}
-
-fn split_once(rest: &str) -> Option<(&str, &str)> {
-    rest.split_once(char::is_whitespace)
-        .map(|(a, b)| (a, b.trim_start()))
-}
-
 fn format_plan_header(plan: &Plan) -> String {
-    let origin = match plan.origin() {
-        Origin::Manual => "manual".to_owned(),
-        Origin::Crystal(id) => format!("crystal:{id}"),
-        Origin::Model => "model".to_owned(),
-    };
     format!(
-        "origin={origin} tokens={} intent={:?}",
+        "origin={} tokens={} intent={:?}",
+        match plan.origin() {
+            Origin::Manual => "manual",
+            Origin::Crystal(_) => "crystal",
+            Origin::Model => "model",
+        },
         plan.tokens(),
         plan.intent()
     )
@@ -650,18 +708,18 @@ fn format_plan_header(plan: &Plan) -> String {
 
 fn format_step(i: usize, step: &Step) -> String {
     let access = match step.access() {
-        Access::ReadOnly => "ro".to_owned(),
-        Access::Writes(paths) => format!(
-            "rw:{}",
-            paths
+        Access::ReadOnly => "(ro)".to_owned(),
+        Access::Unconfined => "(unconfined)".to_owned(),
+        Access::Writes(paths) => {
+            let joined = paths
                 .iter()
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
-                .join(",")
-        ),
-        Access::Unconfined => "raw".to_owned(),
+                .join(",");
+            format!("(rw:{joined})")
+        }
     };
-    format!("  [{i}] ({access}) {}", step.command())
+    format!("  [{i}] {access} {}", step.command())
 }
 
 fn plan_lines(plan: &Plan) -> Vec<String> {
@@ -676,9 +734,9 @@ fn show_lines(pending: Option<&Plan>, draft: &[Step]) -> Vec<String> {
     if let Some(plan) = pending {
         plan_lines(plan)
     } else if draft.is_empty() {
-        vec!["(empty)".into()]
+        vec!["(empty draft)".into()]
     } else {
-        let mut lines = vec!["draft origin=manual tokens=0".into()];
+        let mut lines = vec!["draft origin=manual".into()];
         for (i, step) in draft.iter().enumerate() {
             lines.push(format_step(i, step));
         }

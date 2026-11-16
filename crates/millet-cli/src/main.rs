@@ -3,6 +3,7 @@
 mod args;
 mod repl;
 mod session;
+mod syntax;
 mod theme;
 mod tui;
 
@@ -40,7 +41,8 @@ fn run_ui(args: ReplArgs) -> Result<(), ExitCode> {
             "usage: millet [--db PATH] [--tok PATH --weights PATH] [--allow HOST]... [--tui|--repl]\n\
              millet init-slm [--out DIR] [--vocab N] [--d-model N] [--n-layer N]\n\
              default UI: TUI on TTY, else REPL; network disabled unless --allow\n\
-             if --tok/--weights omitted, loads tokenizer.mltk+model.mlnn next to --db"
+             if --tok/--weights omitted, loads tokenizer.mltk+model.mlnn next to --db\n\
+             in-session: /commands with --flags (example: /observe --cmd whoami); free-form tasks plan"
         );
         return Ok(());
     }
@@ -114,7 +116,9 @@ fn run_ui(args: ReplArgs) -> Result<(), ExitCode> {
             env!("CARGO_PKG_VERSION"),
             args.db.display()
         );
-        println!("görev yaz veya help  (y/n · /cmd · MILLET_LANG=en)");
+        println!(
+            "millet — type a task, or /help  (commands: /cmd --flag · y/n approve · MILLET_LANG)"
+        );
         repl::run(agent).map_err(|e| {
             eprintln!("{e}");
             ExitCode::from(1)
