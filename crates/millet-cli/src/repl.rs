@@ -9,11 +9,7 @@ pub fn run(agent: Agent<Thinking>) -> io::Result<()> {
     let mut stdout = io::stdout();
     let mut lines = stdin.lock().lines();
     loop {
-        let prompt = if session.is_thinking() {
-            "millet> "
-        } else {
-            "exec> "
-        };
+        let prompt = session.input_prompt();
         write!(stdout, "{prompt}")?;
         stdout.flush()?;
         let Some(line) = lines.next() else {

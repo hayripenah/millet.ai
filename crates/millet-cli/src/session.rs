@@ -41,17 +41,25 @@ impl Session {
                 agent,
                 draft,
                 pending,
-            }) => format!(
-                "thinking  net={}  slm={}  tokens={}  crystals={}  draft={}  pending={}",
-                net_label(agent.policy()),
-                slm_label(agent),
-                agent.tokens_used(),
-                agent.memory().map(|m| m.crystals().len()).unwrap_or(0),
-                draft.len(),
-                pending.is_some()
-            ),
+            }) => {
+                let phase = if pending.is_some() {
+                    "plan ready"
+                } else if !draft.is_empty() {
+                    "drafting"
+                } else {
+                    "ready"
+                };
+                format!(
+                    "{phase} · net={} · slm={} · tok={} · crystals={} · draft={}",
+                    net_label(agent.policy()),
+                    slm_label(agent),
+                    agent.tokens_used(),
+                    agent.memory().map(|m| m.crystals().len()).unwrap_or(0),
+                    draft.len(),
+                )
+            }
             Some(State::Executing { agent }) => format!(
-                "execution  net={}  slm={}  steps={}  audit={}  tokens={}",
+                "running · net={} · slm={} · steps={} · audit={} · tok={}",
                 net_label(agent.policy()),
                 slm_label(agent),
                 agent.plan().steps().len(),
@@ -59,6 +67,40 @@ impl Session {
                 agent.tokens_used()
             ),
             None => "idle".into(),
+        }
+    }
+
+    pub fn hint_line(&self) -> &'static str {
+        match self.state.as_ref() {
+            Some(State::Thinking { pending: Some(_), .. }) => {
+                "y run+learn · n cancel · approve step-mode · /help · Esc quit"
+            }
+            Some(State::Thinking { .. }) => {
+                "type a task · /observe · /help · Esc quit"
+            }
+            Some(State::Executing { .. }) => {
+                "y run+learn · n abort · step · done[+|-] · /help · Esc quit"
+            }
+            None => "Esc quit",
+        }
+    }
+
+    pub fn has_pending(&self) -> bool {
+        matches!(
+            self.state,
+            Some(State::Thinking {
+                pending: Some(_),
+                ..
+            })
+        )
+    }
+
+    pub fn input_prompt(&self) -> &'static str {
+        match self.state.as_ref() {
+            Some(State::Thinking { pending: Some(_), .. }) => "approve › ",
+            Some(State::Thinking { .. }) => "› ",
+            Some(State::Executing { .. }) => "exec › ",
+            None => "› ",
         }
     }
 
@@ -104,16 +146,19 @@ impl Session {
 
     // Returns true when the session should exit.
     pub fn dispatch(&mut self, line: &str) -> bool {
+        let line = line.strip_prefix('/').unwrap_or(line).trim();
+        if line.is_empty() {
+            return false;
+        }
         let (cmd, rest) = split_cmd(line);
         match cmd {
             "q" | "quit" | "exit" => return true,
             "help" | "?" => {
+                self.emit("ask: type a task in plain language (Enter plans it; y runs, n cancels)");
                 self.emit(
-                    "thinking: status observe fetch allow deny add write raw clear show propose plan approve quit",
+                    "cmds: status observe fetch allow deny add write raw clear show propose plan approve",
                 );
-                self.emit(
-                    "execution: status show step run rollback done[+|-|0] quit",
-                );
+                self.emit("exec: y/run step rollback done[+|-|0]  |  /cmd works too  |  quit");
                 return false;
             }
             _ => {}
@@ -247,12 +292,90 @@ impl Session {
                             self.state = Some(State::Executing {
                                 agent: agent.into_execution(plan.approve()),
                             });
-                            self.emit("approved; use run / step / done");
+                            self.emit("approved — run / y to execute, n to abort");
                             return false;
                         }
                         None => self.emit("no pending plan"),
                     },
-                    other => self.emit(format!("unknown / wrong mode: {other} (try help)")),
+                    "y" | "yes" => {
+                        let Some(plan) = pending.take() else {
+                            self.emit("nothing pending — describe a task first");
+                            self.state = Some(State::Thinking {
+                                agent,
+                                draft,
+                                pending,
+                            });
+                            return false;
+                        };
+                        draft.clear();
+                        let mut exec = agent.into_execution(plan.approve());
+                        let ok = exec.run();
+                        for entry in exec.audit().entries() {
+                            self.emit_entry(entry);
+                        }
+                        self.emit(if ok { "ok" } else { "failed" });
+                        let feedback = if ok {
+                            Feedback::Positive
+                        } else {
+                            Feedback::Negative
+                        };
+                        let done = exec.conclude(feedback);
+                        self.emit(format!("learned={}", format_learned(&done.learned)));
+                        self.state = Some(State::Thinking {
+                            agent: done.agent,
+                            draft: Vec::new(),
+                            pending: None,
+                        });
+                        return false;
+                    }
+                    "n" | "no" => {
+                        pending = None;
+                        draft.clear();
+                        self.emit("cancelled");
+                    }
+                    other => {
+                        let intent = if rest.is_empty() {
+                            other.to_owned()
+                        } else {
+                            format!("{other} {rest}")
+                        };
+                        match agent.plan(&intent, &[]) {
+                            Ok(Some(plan)) => {
+                                draft.clear();
+                                pending = Some(plan);
+                                self.emit(format!("planned: {intent}"));
+                                for line in plan_lines(pending.as_ref().unwrap()) {
+                                    self.emit(line);
+                                }
+                                self.emit("y = run + learn   n = cancel   approve = step mode");
+                            }
+                            Ok(None) => {
+                                if rest.is_empty() {
+                                    match ReadOnlyCommand::parse(other) {
+                                        Ok(ro) => match agent.observe(&ro) {
+                                            Ok(out) => self.emit_output(
+                                                out.exit_code,
+                                                &out.stdout,
+                                                &out.stderr,
+                                                out.timed_out,
+                                            ),
+                                            Err(e) => {
+                                                self.emit(format!("observe error: {e:?}"))
+                                            }
+                                        },
+                                        Err(_) => self.emit(
+                                            "no plan yet — load SLM, teach a crystal, or: observe <cmd>",
+                                        ),
+                                    }
+                                } else {
+                                    self.emit(
+                                        "no plan yet — load SLM, teach a crystal, or: observe <cmd>",
+                                    );
+                                }
+                            }
+                            Err(e) => self.emit(format!("plan error: {e:?}")),
+                        }
+                    }
                 }
                 if self.state.is_none() {
                     self.state = Some(State::Thinking {
@@ -281,12 +404,41 @@ impl Session {
                         Some(entry) => self.emit_entry(entry),
                         None => self.emit("no more steps"),
                     },
-                    "run" => {
+                    "y" | "yes" | "run" => {
                         let ok = agent.run();
                         for entry in agent.audit().entries() {
                             self.emit_entry(entry);
                         }
                         self.emit(if ok { "ok" } else { "failed" });
+                        if cmd == "y" || cmd == "yes" {
+                            let feedback = if ok {
+                                Feedback::Positive
+                            } else {
+                                Feedback::Negative
+                            };
+                            let done = agent.conclude(feedback);
+                            self.emit(format!("learned={}", format_learned(&done.learned)));
+                            self.state = Some(State::Thinking {
+                                agent: done.agent,
+                                draft: Vec::new(),
+                                pending: None,
+                            });
+                            return false;
+                        }
+                    }
+                    "n" | "no" => {
+                        let report = agent.rollback();
+                        self.emit(format!(
+                            "aborted rollback restored={} failed={}",
+                            report.restored, report.failed
+                        ));
+                        let (agent, _) = agent.into_thinking();
+                        self.state = Some(State::Thinking {
+                            agent,
+                            draft: Vec::new(),
+                            pending: None,
+                        });
+                        return false;
                     }
                     "rollback" => {
                         let report = agent.rollback();
