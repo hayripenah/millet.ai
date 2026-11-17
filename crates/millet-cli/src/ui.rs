@@ -52,8 +52,12 @@ pub fn hint_exec(lang: Lang) -> &'static str {
 
 pub fn footer(lang: Lang) -> &'static str {
     match lang {
-        Lang::Tr => " enter gönder · ctrl+c çık · ctrl+l temizle · tab tamamla ",
-        Lang::En => " enter send · ctrl+c exit · ctrl+l clear · tab complete ",
+        Lang::Tr => {
+            " enter gönder · ←/→ bölüm · tab tamamla · ctrl+c çık · ctrl+l temizle "
+        }
+        Lang::En => {
+            " enter send · ←/→ section · tab complete · ctrl+c exit · ctrl+l clear "
+        }
     }
 }
 

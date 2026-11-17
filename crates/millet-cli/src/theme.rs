@@ -1,5 +1,6 @@
 use ratatui::style::{Color, Modifier, Style};
 
+/// Palette follows `millet_ui_rules.md`: gray/black base; accent only for brand, `/cmd`, `--flags`.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub title: Color,
@@ -16,34 +17,40 @@ pub struct Palette {
     pub system: Color,
     pub prompt: Color,
     pub cursor: Color,
+    pub cursor_blur: Color,
     pub hint: Color,
     pub plan_ready: Color,
     pub plan_run: Color,
     pub border: Color,
     pub input_border: Color,
+    pub section: Color,
 }
 
 impl Palette {
     pub const DEFAULT: Self = Self {
+        // Accents (allowed)
         title: Color::Rgb(110, 231, 183),
-        subtitle: Color::Rgb(148, 163, 184),
-        status: Color::Rgb(100, 116, 139),
         command: Color::Rgb(125, 211, 252),
         flag: Color::Rgb(251, 191, 36),
-        value: Color::Rgb(167, 139, 250),
-        text: Color::Rgb(248, 250, 252),
-        menu_desc: Color::Rgb(203, 213, 225),
-        user: Color::Rgb(125, 211, 252),
-        reply: Color::Rgb(226, 232, 240),
-        agent: Color::Rgb(148, 163, 184),
-        system: Color::Rgb(100, 116, 139),
-        prompt: Color::Rgb(52, 211, 153),
-        cursor: Color::Rgb(167, 139, 250),
-        hint: Color::Rgb(100, 116, 139),
-        plan_ready: Color::Rgb(251, 191, 36),
-        plan_run: Color::Rgb(52, 211, 153),
-        border: Color::Rgb(51, 65, 85),
-        input_border: Color::Rgb(129, 140, 248),
+        value: Color::Rgb(186, 186, 186),
+        // Grayscale chrome
+        subtitle: Color::Rgb(148, 163, 184),
+        status: Color::Rgb(100, 116, 139),
+        text: Color::Rgb(226, 232, 240),
+        menu_desc: Color::Rgb(160, 160, 160),
+        user: Color::Rgb(200, 200, 200),
+        reply: Color::Rgb(210, 210, 210),
+        agent: Color::Rgb(140, 140, 140),
+        system: Color::Rgb(110, 110, 110),
+        prompt: Color::Rgb(180, 180, 180),
+        cursor: Color::Rgb(230, 230, 230),
+        cursor_blur: Color::Rgb(80, 80, 80),
+        hint: Color::Rgb(100, 100, 100),
+        plan_ready: Color::Rgb(160, 160, 160),
+        plan_run: Color::Rgb(180, 180, 180),
+        border: Color::Rgb(55, 55, 55),
+        input_border: Color::Rgb(90, 90, 90),
+        section: Color::Rgb(170, 170, 170),
     };
 }
 
@@ -125,6 +132,10 @@ impl Theme {
         Style::default().fg(self.palette.cursor)
     }
 
+    pub fn cursor_blur(&self) -> Style {
+        Style::default().fg(self.palette.cursor_blur)
+    }
+
     pub fn hint(&self) -> Style {
         Style::default().fg(self.palette.hint)
     }
@@ -146,5 +157,11 @@ impl Theme {
 
     pub fn input_border(&self) -> Style {
         Style::default().fg(self.palette.input_border)
+    }
+
+    pub fn section(&self) -> Style {
+        Style::default()
+            .fg(self.palette.section)
+            .add_modifier(Modifier::BOLD)
     }
 }

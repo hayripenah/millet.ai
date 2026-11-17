@@ -2,7 +2,9 @@ use crate::session::Session;
 use crate::syntax::{filter_commands, tokenize_input, MenuEntry, TokenKind};
 use crate::theme::Theme;
 use crate::ui;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableFocusChange, EnableFocusChange, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::ExecutableCommand;
 use millet_core::{Agent, Thinking};
@@ -16,9 +18,11 @@ use std::time::{Duration, Instant};
 pub fn run(agent: Agent<Thinking>) -> io::Result<()> {
     enable_raw_mode()?;
     stdout().execute(EnterAlternateScreen)?;
+    let _ = stdout().execute(EnableFocusChange);
     let mut terminal = ratatui::init();
     let result = run_app(&mut terminal, Session::new(agent));
     ratatui::restore();
+    let _ = stdout().execute(DisableFocusChange);
     stdout().execute(LeaveAlternateScreen)?;
     disable_raw_mode()?;
     result
@@ -30,12 +34,17 @@ fn run_app(terminal: &mut DefaultTerminal, mut session: Session) -> io::Result<(
     let mut last_input = String::new();
     let mut scrollback: Vec<ChatLine> = Vec::new();
     let mut suggest_idx: usize = 0;
+    let mut focused = true;
     let mut cursor_on = true;
     let mut last_blink = Instant::now();
     loop {
-        if last_blink.elapsed() >= Duration::from_millis(530) {
-            cursor_on = !cursor_on;
-            last_blink = Instant::now();
+        if focused {
+            if last_blink.elapsed() >= Duration::from_millis(530) {
+                cursor_on = !cursor_on;
+                last_blink = Instant::now();
+            }
+        } else {
+            cursor_on = true; // static dim caret while blurred
         }
         let suggestions = slash_suggestions(&input);
         if suggest_idx >= suggestions.len() && !suggestions.is_empty() {
@@ -55,83 +64,101 @@ fn run_app(terminal: &mut DefaultTerminal, mut session: Session) -> io::Result<(
                 &suggestions,
                 suggest_idx,
                 cursor_on,
+                focused,
             )
         })?;
 
         if !event::poll(Duration::from_millis(120))? {
             continue;
         }
-        let Event::Key(key) = event::read()? else {
-            continue;
-        };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-        match key.code {
-            KeyCode::Esc => break,
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
-            KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                scrollback.clear();
-                scrollback.push(ChatLine::system(ui::cleared(session.lang())));
+        match event::read()? {
+            Event::FocusGained => {
+                focused = true;
+                cursor_on = true;
+                last_blink = Instant::now();
+                continue;
             }
-            KeyCode::Up => {
-                if !suggestions.is_empty() {
-                    suggest_idx = suggest_idx.saturating_sub(1);
-                } else if input.is_empty() && !last_input.is_empty() {
-                    input = last_input.clone();
-                }
+            Event::FocusLost => {
+                focused = false;
+                cursor_on = true;
+                continue;
             }
-            KeyCode::Down => {
-                if !suggestions.is_empty() && suggest_idx + 1 < suggestions.len() {
-                    suggest_idx += 1;
-                }
-            }
-            KeyCode::Tab => {
-                if let Some(entry) = suggestions.get(suggest_idx) {
-                    input = format!("{} ", entry.cmd);
-                    suggest_idx = 0;
-                }
-            }
-            KeyCode::Enter => {
-                if !suggestions.is_empty() && input.starts_with('/') && !input.contains(' ') {
-                    if let Some(entry) = suggestions.get(suggest_idx) {
-                        input = if entry.flags.is_empty() {
-                            entry.cmd.to_owned()
-                        } else {
-                            format!("{} ", entry.cmd)
-                        };
-                        if entry.flags.is_empty() {
-                            // fall through to submit
-                        } else {
-                            suggest_idx = 0;
-                            continue;
-                        }
-                    }
-                }
-                let line = input.trim().to_owned();
-                input.clear();
-                suggest_idx = 0;
-                if line.is_empty() {
+            Event::Key(key) => {
+                if key.kind != KeyEventKind::Press && key.kind != KeyEventKind::Repeat {
                     continue;
                 }
-                last_input = line.clone();
-                scrollback.push(ChatLine::user(line.clone()));
-                let quit = session.dispatch(&line);
-                for msg in session.take_log() {
-                    scrollback.push(classify_agent_line(&msg));
+                match key.code {
+                    KeyCode::Esc => break,
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                    KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        scrollback.clear();
+                        scrollback.push(ChatLine::system(ui::cleared(session.lang())));
+                    }
+                    KeyCode::Left if input.is_empty() => {
+                        toggle_last_section(&mut scrollback, false);
+                    }
+                    KeyCode::Right if input.is_empty() => {
+                        toggle_last_section(&mut scrollback, true);
+                    }
+                    KeyCode::Up => {
+                        if !suggestions.is_empty() {
+                            suggest_idx = suggest_idx.saturating_sub(1);
+                        } else if input.is_empty() && !last_input.is_empty() {
+                            input = last_input.clone();
+                        }
+                    }
+                    KeyCode::Down => {
+                        if !suggestions.is_empty() && suggest_idx + 1 < suggestions.len() {
+                            suggest_idx += 1;
+                        }
+                    }
+                    KeyCode::Tab => {
+                        if let Some(entry) = suggestions.get(suggest_idx) {
+                            input = format!("{} ", entry.cmd);
+                            suggest_idx = 0;
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if !suggestions.is_empty() && input.starts_with('/') && !input.contains(' ')
+                        {
+                            if let Some(entry) = suggestions.get(suggest_idx) {
+                                input = if entry.flags.is_empty() {
+                                    entry.cmd.to_owned()
+                                } else {
+                                    format!("{} ", entry.cmd)
+                                };
+                                if !entry.flags.is_empty() {
+                                    suggest_idx = 0;
+                                    continue;
+                                }
+                            }
+                        }
+                        let line = input.trim().to_owned();
+                        input.clear();
+                        suggest_idx = 0;
+                        if line.is_empty() {
+                            continue;
+                        }
+                        last_input = line.clone();
+                        scrollback.push(ChatLine::user(line.clone()));
+                        let quit = session.dispatch(&line);
+                        push_agent_logs(&mut scrollback, session.take_log(), session.lang());
+                        trim_scrollback(&mut scrollback, 400);
+                        if quit {
+                            break;
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        input.pop();
+                        suggest_idx = 0;
+                    }
+                    KeyCode::Char(c) => {
+                        // Explicitly accept space and all printable chars (Press + Repeat).
+                        input.push(c);
+                        suggest_idx = 0;
+                    }
+                    _ => {}
                 }
-                trim_scrollback(&mut scrollback, 400);
-                if quit {
-                    break;
-                }
-            }
-            KeyCode::Backspace => {
-                input.pop();
-                suggest_idx = 0;
-            }
-            KeyCode::Char(c) => {
-                input.push(c);
-                suggest_idx = 0;
             }
             _ => {}
         }
@@ -147,12 +174,13 @@ fn slash_suggestions(input: &str) -> Vec<&'static MenuEntry> {
     filter_commands(trimmed)
 }
 
-fn classify_agent_line(msg: &str) -> ChatLine {
-    let planish = msg.starts_with("planned:")
+fn is_activity_detail(msg: &str) -> bool {
+    msg.starts_with("planned:")
         || msg.starts_with("origin=")
         || msg.starts_with("  [")
-        || msg.starts_with("--y ")
+        || msg.starts_with("code crystal")
         || msg.starts_with("learned=")
+        || msg.starts_with("taught=")
         || msg.starts_with("mode=")
         || msg.starts_with('$')
         || msg.starts_with("exit=")
@@ -161,17 +189,76 @@ fn classify_agent_line(msg: &str) -> ChatLine {
         || msg.starts_with("draft ")
         || msg.starts_with("pending ")
         || msg.starts_with("approved")
-        || msg.starts_with("cancelled")
         || msg.starts_with("onaylandı")
-        || msg.starts_with("  /")
-        || msg.starts_with("Describe a task")
-        || msg.starts_with("Düz metinle")
-        || msg.starts_with("Approve ")
-        || msg.starts_with("Onay ");
-    if planish || msg.starts_with("code crystal") || msg.starts_with("taught=") {
-        ChatLine::agent(msg.to_owned())
+        || msg.starts_with("beyin:")
+        || msg.starts_with("brain:")
+        || msg.starts_with("--y ")
+}
+
+fn activity_title(lang: millet_chat::Lang, first: &str) -> String {
+    let kind = if first.starts_with("planned:") || first.starts_with("code crystal") {
+        match lang {
+            millet_chat::Lang::Tr => "planlama",
+            millet_chat::Lang::En => "planning",
+        }
+    } else if first.starts_with("learned=") || first.starts_with("taught=") {
+        match lang {
+            millet_chat::Lang::Tr => "öğrenme",
+            millet_chat::Lang::En => "learning",
+        }
+    } else if first.starts_with('$') || first.starts_with("exit=") {
+        match lang {
+            millet_chat::Lang::Tr => "çalıştırma",
+            millet_chat::Lang::En => "execution",
+        }
     } else {
-        ChatLine::reply(msg.to_owned())
+        match lang {
+            millet_chat::Lang::Tr => "düşünme",
+            millet_chat::Lang::En => "thinking",
+        }
+    };
+    format!("{kind} · {first}")
+}
+
+fn push_agent_logs(scrollback: &mut Vec<ChatLine>, logs: Vec<String>, lang: millet_chat::Lang) {
+    let mut i = 0;
+    while i < logs.len() {
+        if is_activity_detail(&logs[i]) {
+            let title = activity_title(lang, &logs[i]);
+            let mut body = vec![logs[i].clone()];
+            i += 1;
+            while i < logs.len() && is_activity_detail(&logs[i]) {
+                body.push(logs[i].clone());
+                i += 1;
+            }
+            let open = body.len() <= 3;
+            scrollback.push(ChatLine::Section { title, body, open });
+        } else {
+            let msg = &logs[i];
+            let planish = msg.starts_with("  /")
+                || msg.starts_with("Describe a task")
+                || msg.starts_with("Düz metinle")
+                || msg.starts_with("Approve ")
+                || msg.starts_with("Onay ")
+                || msg.starts_with("cancelled")
+                || msg.starts_with("arayüz dili")
+                || msg.starts_with("UI language");
+            if planish {
+                scrollback.push(ChatLine::agent(msg.clone()));
+            } else {
+                scrollback.push(ChatLine::reply(msg.clone()));
+            }
+            i += 1;
+        }
+    }
+}
+
+fn toggle_last_section(scrollback: &mut [ChatLine], open: bool) {
+    for line in scrollback.iter_mut().rev() {
+        if let ChatLine::Section { open: o, .. } = line {
+            *o = open;
+            break;
+        }
     }
 }
 
@@ -188,6 +275,11 @@ enum ChatLine {
     Agent(String),
     Reply(String),
     System(String),
+    Section {
+        title: String,
+        body: Vec<String>,
+        open: bool,
+    },
 }
 
 impl ChatLine {
@@ -204,21 +296,39 @@ impl ChatLine {
         Self::System(s.into())
     }
 
-    fn as_list_item<'a>(&'a self, theme: &Theme) -> ListItem<'a> {
+    fn flat_items<'a>(&'a self, theme: &Theme) -> Vec<ListItem<'a>> {
         match self {
-            Self::User(s) => ListItem::new(Line::from(vec![
+            Self::User(s) => vec![ListItem::new(Line::from(vec![
                 Span::styled("you  ", theme.user()),
                 Span::styled(s.as_str(), theme.text()),
-            ])),
-            Self::Agent(s) => ListItem::new(Line::from(vec![
+            ]))],
+            Self::Agent(s) => vec![ListItem::new(Line::from(vec![
                 Span::styled("  ·  ", theme.agent()),
                 Span::styled(s.as_str(), theme.agent()),
-            ])),
-            Self::Reply(s) => ListItem::new(Line::from(vec![
+            ]))],
+            Self::Reply(s) => vec![ListItem::new(Line::from(vec![
                 Span::styled("mil  ", theme.prompt()),
                 Span::styled(s.as_str(), theme.reply()),
-            ])),
-            Self::System(s) => ListItem::new(Line::from(Span::styled(s.as_str(), theme.system()))),
+            ]))],
+            Self::System(s) => {
+                vec![ListItem::new(Line::from(Span::styled(s.as_str(), theme.system())))]
+            }
+            Self::Section { title, body, open } => {
+                let chevron = if *open { "▼ " } else { "▶ " };
+                let mut items = vec![ListItem::new(Line::from(vec![
+                    Span::styled(chevron, theme.section()),
+                    Span::styled(title.as_str(), theme.section()),
+                ]))];
+                if *open {
+                    for line in body {
+                        items.push(ListItem::new(Line::from(vec![
+                            Span::styled("    ", theme.agent()),
+                            Span::styled(line.as_str(), theme.agent()),
+                        ])));
+                    }
+                }
+                items
+            }
         }
     }
 }
@@ -233,6 +343,7 @@ fn draw(
     suggestions: &[&MenuEntry],
     suggest_idx: usize,
     cursor_on: bool,
+    focused: bool,
 ) {
     let home = session.show_home() && scrollback.is_empty();
     let show_plan = session.has_pending() || !session.is_thinking();
@@ -279,14 +390,7 @@ fn draw(
         )));
         frame.render_widget(tip, chunks[1]);
         render_hint(frame, chunks[2], theme, &session.hint_line());
-        render_input(
-            frame,
-            chunks[3],
-            theme,
-            session,
-            input,
-            cursor_on,
-        );
+        render_input(frame, chunks[3], theme, session, input, cursor_on, focused);
         render_footer(frame, chunks[4], theme, session);
         render_suggest_popup(
             frame,
@@ -301,14 +405,17 @@ fn draw(
 
     let chat_area = chunks[1];
     let visible = chat_area.height.saturating_sub(2) as usize;
-    let chat_items: Vec<ListItem> = scrollback
-        .iter()
+    let mut flat: Vec<ListItem> = Vec::new();
+    for line in scrollback {
+        flat.extend(line.flat_items(theme));
+    }
+    let chat_items: Vec<ListItem> = flat
+        .into_iter()
         .rev()
         .take(visible)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
-        .map(|line| line.as_list_item(theme))
         .collect();
     let chat = List::new(chat_items).block(
         Block::default()
@@ -347,6 +454,7 @@ fn draw(
         session,
         input,
         cursor_on,
+        focused,
     );
     render_footer(frame, chunks[foot_i], theme, session);
     render_suggest_popup(
@@ -430,15 +538,22 @@ fn render_input(
     session: &Session,
     input: &str,
     cursor_on: bool,
+    focused: bool,
 ) {
+    let caret_style = if focused {
+        theme.cursor()
+    } else {
+        theme.cursor_blur()
+    };
+    let show_caret = if focused { cursor_on } else { true };
     let mut spans = vec![Span::styled(session.input_prompt(), theme.prompt())];
     if input.is_empty() {
-        if cursor_on {
-            spans.push(Span::styled("█", theme.cursor()));
+        if show_caret {
+            spans.push(Span::styled("█", caret_style));
         } else {
             spans.push(Span::raw(" "));
         }
-        // Placeholder after cursor — dim ghost, does not own the caret.
+        // Placeholder after caret — ghost only; caret stays at insert point.
         spans.push(Span::styled(
             format!(" {}", ui::placeholder(session.lang())),
             theme.system(),
@@ -453,8 +568,8 @@ fn render_input(
             };
             spans.push(Span::styled(tok.text, style));
         }
-        if cursor_on {
-            spans.push(Span::styled("█", theme.cursor()));
+        if show_caret {
+            spans.push(Span::styled("█", caret_style));
         }
     }
     let input_line = Paragraph::new(Line::from(spans))
