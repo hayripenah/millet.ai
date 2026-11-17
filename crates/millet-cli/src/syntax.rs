@@ -166,8 +166,8 @@ pub fn command_menu() -> &'static [MenuEntry] {
 }
 
 pub fn filter_commands(prefix: &str) -> Vec<&'static MenuEntry> {
-    let p = prefix.trim().to_ascii_lowercase();
-    if !p.starts_with('/') {
+    let p = prefix.to_ascii_lowercase();
+    if !p.starts_with('/') || p.chars().any(|c| c.is_whitespace()) {
         return Vec::new();
     }
     MENU.iter()
@@ -300,6 +300,7 @@ impl SlashCmd {
     }
 }
 
+/// Keep leading whitespace on the remainder so `tokenize_input` can emit space tokens.
 fn take_word(s: &str) -> (&str, &str) {
     if s.starts_with('"') || s.starts_with('\'') {
         let q = s.chars().next().unwrap();
@@ -311,16 +312,14 @@ fn take_word(s: &str) -> (&str, &str) {
                 break;
             }
         }
-        let tok = &s[..end];
-        let rest = s[end..].trim_start();
-        return (tok, rest);
+        return (&s[..end], &s[end..]);
     }
     let end = s
         .char_indices()
         .find(|(_, c)| c.is_whitespace())
         .map(|(i, _)| i)
         .unwrap_or(s.len());
-    (&s[..end], s[end..].trim_start())
+    (&s[..end], &s[end..])
 }
 
 fn take_flag(s: &str) -> (&str, &str) {
@@ -330,8 +329,7 @@ fn take_flag(s: &str) -> (&str, &str) {
         .find(|(_, c)| c.is_whitespace())
         .map(|(i, _)| i)
         .unwrap_or(s.len());
-    let tok = &s[..end];
-    (tok, s[end..].trim_start())
+    (&s[..end], &s[end..])
 }
 
 fn split_args(line: &str) -> Result<Vec<String>, String> {
@@ -357,7 +355,7 @@ fn split_args(line: &str) -> Result<Vec<String>, String> {
         } else {
             let (tok, next) = take_word(rest);
             out.push(tok.to_owned());
-            rest = next;
+            rest = next.trim_start();
         }
     }
     Ok(out)
@@ -402,5 +400,20 @@ mod tests {
     #[test]
     fn no_yes_in_menu() {
         assert!(!MENU.iter().any(|e| e.cmd == "/yes" || e.cmd == "/no"));
+    }
+
+    #[test]
+    fn tokenize_preserves_spaces() {
+        let toks = tokenize_input("/plan hello");
+        let joined: String = toks.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(joined, "/plan hello");
+        assert!(toks.iter().any(|t| t.text == " "));
+    }
+
+    #[test]
+    fn tokenize_preserves_trailing_space() {
+        let toks = tokenize_input("hello ");
+        let joined: String = toks.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(joined, "hello ");
     }
 }

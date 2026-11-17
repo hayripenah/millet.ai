@@ -167,11 +167,11 @@ fn run_app(terminal: &mut DefaultTerminal, mut session: Session) -> io::Result<(
 }
 
 fn slash_suggestions(input: &str) -> Vec<&'static MenuEntry> {
-    let trimmed = input.trim_end();
-    if !trimmed.starts_with('/') || trimmed.contains(char::is_whitespace) {
+    // Do not trim: a typed space must dismiss the popup and remain visible in the buffer.
+    if !input.starts_with('/') || input.chars().any(|c| c.is_whitespace()) {
         return Vec::new();
     }
-    filter_commands(trimmed)
+    filter_commands(input)
 }
 
 fn is_activity_detail(msg: &str) -> bool {
