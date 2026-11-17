@@ -118,7 +118,7 @@ fn run_ui(args: ReplArgs) -> Result<(), ExitCode> {
             args.db.display()
         );
         println!(
-            "millet.ai — type a task, or /help  (/cmd --flag · --y/--n · /lang --tr|--en)"
+            "millet.ai — type a task, or /help  (/cmd --flag · --y/--n · /lang · /module)"
         );
         repl::run(agent).map_err(|e| {
             eprintln!("{e}");

@@ -49,3 +49,21 @@ millet-ai/
 │   ├── millet-desktop/         # Windows ve Linux için tek ikili dosyalı hafif GUI (egui/Slint)
 │   └── millet-mobile-ffi/      # Android (JNI/UniFFI) köprüsü
 └── tests/                      # Salt-okunur güvenlik, bellek sızıntısı ve gecikme testleri
+
+# OPTIONAL CAPABILITY MODULES (Module Contract)
+1. **Opt-in advanced packs:** Capability modules (Chat/Sohbet, Brain/Beyin, and any future muscle) are **OFF by default**. Core agent (observe / draft / plan / approve / execute) MUST run without them. Enable only via host `/module` flags.
+2. **English rule files:** Every module ships an English body at `millet_<id>_rules.md` (e.g. `millet_chat_rules.md`, `millet_brain_rules.md`). UI strings stay bilingual (`/lang --tr` | `/lang --en`).
+3. **Activation syntax (host-owned):**
+   ```
+   /module --chat
+   /module --brain
+   /module --chat --brain
+   /module --list
+   ```
+   Same slash / `--flag` grammar as the rest of the CLI. Session holds `ModuleFlags { chat, brain }` (both `false` on a fresh session). Modules do **not** parse `/module` themselves.
+4. **UI badges (gray only):** When enabled, status/splash show language-aware badges � TR `[Sohbet]` / `[Beyin]`, EN `[Chat]` / `[Brain]`. Badge chrome follows `millet_ui_rules.md` (gray/secondary; never accent-colored). Inactive modules MUST NOT appear as badges and MUST do **zero** hot-path work (no classify / no brain recall).
+5. **Extreme lightness:** Modules MUST stay inside the global RAM/binary budgets. No new heavy ML frameworks or cloud LLM deps. Prefer tables, rule packs, and Skill Crystals over large nets. Disabled ? no pack load, no embed/search, no teach scan on free-form dispatch.
+6. **Typestate & air-gap:** Modules MUST NOT break `Agent<Thinking>` / `Agent<Execution>` typestate or default `NetworkPolicy::Disabled`. Modules enrich Thinking only; they never self-approve Execution.
+7. **Modules never own privilege:** Sandbox policy, elevation, Unconfined access, and root/admin actions are **core/host** concerns. A module may *mark* `needs_privilege`; it MUST NOT grant, assume, or coerce elevation.
+8. **Elevated / Unconfined / root consent gate (mandatory):** Any plan step that is `Access::Unconfined`, elevated/admin/root, or matches elevation heuristics (e.g. `sudo`, `pkexec`, `runas`) requires an **extra** explicit user consent (`--y` / `--yes` vs `--n` / `--no`) **in addition to** normal plan approval, before that work may enter or proceed in Execution. Refusal aborts the privileged transition; no silent elevation and no retry without a new user decision.
+9. **New modules:** Ship English `millet_<id>_rules.md`, crate or feature, `/module --<id>`, and bilingual gray badges. Do not add always-on cost on constrained devices.

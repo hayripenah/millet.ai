@@ -43,6 +43,31 @@ pub fn hint_approve(lang: Lang) -> &'static str {
     }
 }
 
+pub fn hint_privilege(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Tr => "--y yetki onayla · --n red · /help · ctrl+c çık",
+        Lang::En => "--y grant privilege · --n deny · /help · ctrl+c exit",
+    }
+}
+
+pub fn privilege_consent(lang: Lang, command: &str) -> String {
+    match lang {
+        Lang::Tr => format!(
+            "yetki: «{command}» yükseltilmiş / Unconfined ister — onay: --y · red: --n"
+        ),
+        Lang::En => format!(
+            "privilege: «{command}» needs elevated / Unconfined — approve: --y · deny: --n"
+        ),
+    }
+}
+
+pub fn privilege_denied(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Tr => "yetki reddedildi — yükseltilmiş adımlar çalıştırılmadı",
+        Lang::En => "privilege denied — elevated steps were not run",
+    }
+}
+
 pub fn hint_exec(lang: Lang) -> &'static str {
     match lang {
         Lang::Tr => "--y çalıştır+öğren · --n abort · /step · /done --feedback + · ctrl+c çık",

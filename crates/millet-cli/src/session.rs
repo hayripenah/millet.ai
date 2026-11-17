@@ -1,14 +1,33 @@
 use crate::syntax::{self, command_menu, SlashCmd};
 use crate::ui;
-use millet_brain::{
-    candidate_from_episodes, format_miss_hint, format_teach_prompt, rank_near, TeachOffer,
+use millet_brain::{plan_needs_privilege, step_needs_privilege, Brain, TeachOffer};
+use millet_chat::{
+    clarify_if_enabled, interpret_if_enabled, resolve_lang, ChatGate, ChatTurn, Lang,
 };
-use millet_chat::{clarify_message, interpret, resolve_lang, ChatTurn, Lang};
 use millet_code;
 use millet_core::{
     Access, Agent, AuditEntry, Domain, Execution, Feedback, Learned, NetworkPolicy, Origin, Plan,
     ReadOnlyCommand, Step, Thinking,
 };
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModuleFlags {
+    pub chat: bool,
+    pub brain: bool,
+}
+
+enum PrivilegePending {
+    StepMode(Plan),
+    RunMode(Plan),
+}
+
+impl PrivilegePending {
+    fn plan(&self) -> &Plan {
+        match self {
+            Self::StepMode(p) | Self::RunMode(p) => p,
+        }
+    }
+}
 
 pub enum State {
     Thinking {
@@ -25,7 +44,9 @@ pub struct Session {
     state: Option<State>,
     log: Vec<String>,
     lang: Lang,
+    modules: ModuleFlags,
     teach_offer: Option<TeachOffer>,
+    privilege_pending: Option<PrivilegePending>,
     turns: u32,
 }
 
@@ -39,7 +60,9 @@ impl Session {
             }),
             log: Vec::new(),
             lang: resolve_lang(),
+            modules: ModuleFlags::default(),
             teach_offer: None,
+            privilege_pending: None,
             turns: 0,
         }
     }
@@ -48,18 +71,53 @@ impl Session {
         self.lang
     }
 
+    fn chat_gate(&self) -> ChatGate {
+        if self.modules.chat {
+            ChatGate::enabled()
+        } else {
+            ChatGate::disabled()
+        }
+    }
+
+    fn brain_gate(&self) -> Brain {
+        if self.modules.brain {
+            Brain::enabled()
+        } else {
+            Brain::new()
+        }
+    }
+
     pub fn take_log(&mut self) -> Vec<String> {
         std::mem::take(&mut self.log)
     }
 
+    pub fn module_badges(&self) -> String {
+        let mut out = String::new();
+        if self.modules.chat {
+            out.push_str(millet_chat::badge(self.lang));
+        }
+        if self.modules.brain {
+            out.push_str(millet_brain::badge(self.lang));
+        }
+        out
+    }
+
     pub fn status_line(&self) -> String {
+        let badges = self.module_badges();
+        let badge_sep = if badges.is_empty() {
+            String::new()
+        } else {
+            format!("{badges} · ")
+        };
         match self.state.as_ref() {
             Some(State::Thinking {
                 agent,
                 draft,
                 pending,
             }) => {
-                let phase = if pending.is_some() {
+                let phase = if self.privilege_pending.is_some() {
+                    "privilege"
+                } else if pending.is_some() {
                     "plan ready"
                 } else if !draft.is_empty() {
                     "drafting"
@@ -67,7 +125,7 @@ impl Session {
                     "ready"
                 };
                 format!(
-                    "{phase} · net={} · slm={} · tok={} · crystals={} · draft={}",
+                    "{phase} · {badge_sep}net={} · slm={} · tok={} · crystals={} · draft={}",
                     net_label(agent.policy()),
                     slm_label(agent),
                     agent.tokens_used(),
@@ -76,7 +134,7 @@ impl Session {
                 )
             }
             Some(State::Executing { agent }) => format!(
-                "running · net={} · slm={} · steps={} · audit={} · tok={}",
+                "running · {badge_sep}net={} · slm={} · steps={} · audit={} · tok={}",
                 net_label(agent.policy()),
                 slm_label(agent),
                 agent.plan().steps().len(),
@@ -88,6 +146,9 @@ impl Session {
     }
 
     pub fn hint_line(&self) -> String {
+        if self.privilege_pending.is_some() {
+            return ui::hint_privilege(self.lang).into();
+        }
         match self.state.as_ref() {
             Some(State::Thinking { pending: Some(_), .. }) => ui::hint_approve(self.lang).into(),
             Some(State::Thinking { .. }) => ui::hint_ready(self.lang).into(),
@@ -108,9 +169,13 @@ impl Session {
                 ..
             })
         ) || self.teach_offer.is_some()
+            || self.privilege_pending.is_some()
     }
 
     pub fn input_prompt(&self) -> &'static str {
+        if self.privilege_pending.is_some() {
+            return "privilege › ";
+        }
         match self.state.as_ref() {
             Some(State::Thinking { pending: Some(_), .. }) => "approve › ",
             Some(State::Thinking { .. }) => "› ",
@@ -120,6 +185,9 @@ impl Session {
     }
 
     pub fn panel_steps(&self) -> Vec<String> {
+        if let Some(privp) = self.privilege_pending.as_ref() {
+            return plan_lines(privp.plan());
+        }
         match self.state.as_ref() {
             Some(State::Thinking {
                 draft, pending, ..
@@ -270,6 +338,10 @@ impl Session {
                 }
                 return false;
             }
+            "module" => {
+                self.dispatch_module(&cmd);
+                return false;
+            }
             "yes" | "no" => {
                 self.emit(match self.lang {
                     Lang::Tr => "/yes ve /no kaldırıldı — --y / --yes veya --n / --no kullanın",
@@ -363,6 +435,7 @@ impl Session {
                         draft.clear();
                         pending = None;
                         self.teach_offer = None;
+                        self.privilege_pending = None;
                         self.emit("cleared");
                     }
                     "show" => {
@@ -403,14 +476,19 @@ impl Session {
                         Some(plan) => {
                             draft.clear();
                             self.teach_offer = None;
-                            self.state = Some(State::Executing {
-                                agent: agent.into_execution(plan.approve()),
-                            });
-                            self.emit(match self.lang {
-                                Lang::Tr => "onaylandı — /run veya --y çalıştır, --n iptal",
-                                Lang::En => "approved — /run or --y to execute, --n to abort",
-                            });
-                            return false;
+                            if plan_needs_privilege(plan.steps()) {
+                                self.emit_privilege_prompts(plan.steps());
+                                self.privilege_pending = Some(PrivilegePending::StepMode(plan));
+                            } else {
+                                self.state = Some(State::Executing {
+                                    agent: agent.into_execution(plan.approve()),
+                                });
+                                self.emit(match self.lang {
+                                    Lang::Tr => "onaylandı — /run veya --y çalıştır, --n iptal",
+                                    Lang::En => "approved — /run or --y to execute, --n to abort",
+                                });
+                                return false;
+                            }
                         }
                         None => self.emit("no pending plan"),
                     },
@@ -418,7 +496,11 @@ impl Session {
                         return self.thinking_yes(agent, draft, pending);
                     }
                     "no" => {
-                        if pending.is_some() {
+                        if self.privilege_pending.take().is_some() {
+                            pending = None;
+                            draft.clear();
+                            self.emit(ui::privilege_denied(self.lang));
+                        } else if pending.is_some() {
                             pending = None;
                             draft.clear();
                             self.emit("cancelled");
@@ -553,27 +635,22 @@ impl Session {
         draft: Vec<Step>,
         mut pending: Option<Plan>,
     ) -> bool {
+        if let Some(privp) = self.privilege_pending.take() {
+            return self.finish_privilege(agent, privp);
+        }
         if let Some(plan) = pending.take() {
             self.teach_offer = None;
-            let mut exec = agent.into_execution(plan.approve());
-            let ok = exec.run();
-            for entry in exec.audit().entries() {
-                self.emit_entry(entry);
+            if plan_needs_privilege(plan.steps()) {
+                self.emit_privilege_prompts(plan.steps());
+                self.privilege_pending = Some(PrivilegePending::RunMode(plan));
+                self.state = Some(State::Thinking {
+                    agent,
+                    draft: Vec::new(),
+                    pending: None,
+                });
+                return false;
             }
-            self.emit(if ok { "ok" } else { "failed" });
-            let feedback = if ok {
-                Feedback::Positive
-            } else {
-                Feedback::Negative
-            };
-            let done = exec.conclude(feedback);
-            self.emit(format!("learned={}", format_learned(&done.learned)));
-            self.state = Some(State::Thinking {
-                agent: done.agent,
-                draft: Vec::new(),
-                pending: None,
-            });
-            return false;
+            return self.run_approved(agent, plan);
         }
         if let Some(offer) = self.teach_offer.take() {
             let mut agent = agent;
@@ -604,6 +681,101 @@ impl Session {
         false
     }
 
+    fn finish_privilege(&mut self, agent: Agent<Thinking>, pending: PrivilegePending) -> bool {
+        match pending {
+            PrivilegePending::StepMode(plan) => {
+                self.state = Some(State::Executing {
+                    agent: agent.into_execution(plan.approve()),
+                });
+                self.emit(match self.lang {
+                    Lang::Tr => "yetki onaylandı — /run veya --y çalıştır, --n iptal",
+                    Lang::En => "privilege granted — /run or --y to execute, --n to abort",
+                });
+                false
+            }
+            PrivilegePending::RunMode(plan) => self.run_approved(agent, plan),
+        }
+    }
+
+    fn run_approved(&mut self, agent: Agent<Thinking>, plan: Plan) -> bool {
+        let mut exec = agent.into_execution(plan.approve());
+        let ok = exec.run();
+        for entry in exec.audit().entries() {
+            self.emit_entry(entry);
+        }
+        self.emit(if ok { "ok" } else { "failed" });
+        let feedback = if ok {
+            Feedback::Positive
+        } else {
+            Feedback::Negative
+        };
+        let done = exec.conclude(feedback);
+        self.emit(format!("learned={}", format_learned(&done.learned)));
+        self.state = Some(State::Thinking {
+            agent: done.agent,
+            draft: Vec::new(),
+            pending: None,
+        });
+        false
+    }
+
+    fn emit_privilege_prompts(&mut self, steps: &[Step]) {
+        self.emit(match self.lang {
+            Lang::Tr => "yükseltilmiş / Unconfined adımlar için ek onay gerekli",
+            Lang::En => "elevated / Unconfined steps need extra consent",
+        });
+        for step in steps.iter().filter(|s| step_needs_privilege(s)) {
+            self.emit(ui::privilege_consent(self.lang, step.command()));
+        }
+    }
+
+    fn dispatch_module(&mut self, cmd: &SlashCmd) {
+        let list = cmd.has_flag("list");
+        let chat = cmd.has_flag("chat");
+        let brain = cmd.has_flag("brain");
+        if !list && !chat && !brain {
+            self.emit(match self.lang {
+                Lang::Tr => "kullanım: /module --chat | --brain | --list",
+                Lang::En => "usage: /module --chat | --brain | --list",
+            });
+            return;
+        }
+        if chat {
+            self.modules.chat = !self.modules.chat;
+            self.emit(module_toggle_msg(self.lang, "chat", self.modules.chat));
+        }
+        if brain {
+            self.modules.brain = !self.modules.brain;
+            self.emit(module_toggle_msg(self.lang, "brain", self.modules.brain));
+        }
+        if list || chat || brain {
+            self.emit_module_list();
+        }
+    }
+
+    fn emit_module_list(&mut self) {
+        let chat_on = if self.modules.chat { "on" } else { "off" };
+        let brain_on = if self.modules.brain { "on" } else { "off" };
+        let badges = self.module_badges();
+        let badge_part = if badges.is_empty() {
+            String::new()
+        } else {
+            format!(" {badges}")
+        };
+        self.emit(match self.lang {
+            Lang::Tr => format!(
+                "modüller: chat={chat_on} ({}) · brain={brain_on} ({}){badge_part}",
+                millet_chat::badge(Lang::Tr),
+                millet_brain::badge(Lang::Tr),
+            ),
+            Lang::En => format!(
+                "modules: chat={chat_on} ({}) · brain={brain_on} ({}){badge_part}",
+                millet_chat::badge(Lang::En),
+                millet_brain::badge(Lang::En),
+            ),
+        });
+    }
+
     fn dispatch_freeform(&mut self, line: &str) -> bool {
         let taken = self.state.take();
         let Some(State::Thinking {
@@ -620,54 +792,15 @@ impl Session {
             return false;
         };
 
-        match interpret(line, self.lang) {
+        let turn = match interpret_if_enabled(self.chat_gate(), line, self.lang) {
+            Some(t) => t,
+            None => ChatTurn::ForwardTask(line.trim().to_owned()),
+        };
+
+        match turn {
             ChatTurn::Reply(msg) => self.emit(msg),
             ChatTurn::ForwardTask(task) => {
-                if let Some(kind) = millet_code::parse_task(&task) {
-                    let steps = millet_code::to_steps(&kind);
-                    draft.clear();
-                    pending = Some(agent.propose_for(&task, &[], steps));
-                    self.emit(millet_code::describe(&kind));
-                    self.emit(format!("planned: {task}"));
-                    for line in plan_lines(pending.as_ref().unwrap()) {
-                        self.emit(line);
-                    }
-                    self.emit(match self.lang {
-                        Lang::Tr => "--y çalıştır+öğren · --n iptal · /approve adım modu",
-                        Lang::En => "--y run+learn · --n cancel · /approve step mode",
-                    });
-                } else {
-                    match agent.plan(&task, &[]) {
-                        Ok(Some(plan)) => {
-                            draft.clear();
-                            pending = Some(plan);
-                            self.emit(format!("planned: {task}"));
-                            for line in plan_lines(pending.as_ref().unwrap()) {
-                                self.emit(line);
-                            }
-                            self.emit(match self.lang {
-                                Lang::Tr => "--y çalıştır+öğren · --n iptal · /approve adım modu",
-                                Lang::En => "--y run+learn · --n cancel · /approve step mode",
-                            });
-                        }
-                        Ok(None) => {
-                            if let Ok(ro) = ReadOnlyCommand::parse(line) {
-                                match agent.observe(&ro) {
-                                    Ok(out) => self.emit_output(
-                                        out.exit_code,
-                                        &out.stdout,
-                                        &out.stderr,
-                                        out.timed_out,
-                                    ),
-                                    Err(e) => self.emit(format!("observe error: {e:?}")),
-                                }
-                            } else {
-                                self.emit_plan_miss(&agent, &task);
-                            }
-                        }
-                        Err(e) => self.emit(format!("plan error: {e:?}")),
-                    }
-                }
+                self.handle_forward_task(&mut agent, &mut draft, &mut pending, &task, line);
             }
         }
 
@@ -677,6 +810,61 @@ impl Session {
             pending,
         });
         false
+    }
+
+    fn handle_forward_task(
+        &mut self,
+        agent: &mut Agent<Thinking>,
+        draft: &mut Vec<Step>,
+        pending: &mut Option<Plan>,
+        task: &str,
+        raw_line: &str,
+    ) {
+        if let Some(kind) = millet_code::parse_task(task) {
+            let steps = millet_code::to_steps(&kind);
+            draft.clear();
+            *pending = Some(agent.propose_for(task, &[], steps));
+            self.emit(millet_code::describe(&kind));
+            self.emit(format!("planned: {task}"));
+            for line in plan_lines(pending.as_ref().unwrap()) {
+                self.emit(line);
+            }
+            self.emit(match self.lang {
+                Lang::Tr => "--y çalıştır+öğren · --n iptal · /approve adım modu",
+                Lang::En => "--y run+learn · --n cancel · /approve step mode",
+            });
+            return;
+        }
+        match agent.plan(task, &[]) {
+            Ok(Some(plan)) => {
+                draft.clear();
+                *pending = Some(plan);
+                self.emit(format!("planned: {task}"));
+                for line in plan_lines(pending.as_ref().unwrap()) {
+                    self.emit(line);
+                }
+                self.emit(match self.lang {
+                    Lang::Tr => "--y çalıştır+öğren · --n iptal · /approve adım modu",
+                    Lang::En => "--y run+learn · --n cancel · /approve step mode",
+                });
+            }
+            Ok(None) => {
+                if let Ok(ro) = ReadOnlyCommand::parse(raw_line) {
+                    match agent.observe(&ro) {
+                        Ok(out) => self.emit_output(
+                            out.exit_code,
+                            &out.stdout,
+                            &out.stderr,
+                            out.timed_out,
+                        ),
+                        Err(e) => self.emit(format!("observe error: {e:?}")),
+                    }
+                } else {
+                    self.emit_plan_miss(agent, task);
+                }
+            }
+            Err(e) => self.emit(format!("plan error: {e:?}")),
+        }
     }
 
     fn emit_output(&mut self, exit: Option<i32>, stdout: &[u8], stderr: &[u8], timed_out: bool) {
@@ -709,17 +897,40 @@ impl Session {
     }
 
     fn emit_plan_miss(&mut self, agent: &Agent<Thinking>, task: &str) {
-        self.emit(clarify_message(self.lang));
-        if let Some(mem) = agent.memory() {
-            let near = rank_near(mem, task, 3);
-            self.emit(format_miss_hint(self.lang, task, &near));
-            if let Some(offer) = candidate_from_episodes(mem) {
-                self.emit(format_teach_prompt(self.lang, &offer));
-                self.teach_offer = Some(offer);
-            }
+        if let Some(msg) = clarify_if_enabled(self.chat_gate(), self.lang) {
+            self.emit(msg);
         } else {
-            self.emit(format_miss_hint(self.lang, task, &[]));
+            self.emit(match self.lang {
+                Lang::Tr => "hazır plan yok — /add --cmd … sonra /propose, veya /module --chat",
+                Lang::En => "no plan ready — /add --cmd … then /propose, or /module --chat",
+            });
         }
+        let brain = self.brain_gate();
+        if !brain.is_enabled() {
+            return;
+        }
+        if let Some(mem) = agent.memory() {
+            let near = brain.rank_near(mem, task, 3);
+            if let Some(hint) = brain.miss_hint(self.lang, task, &near) {
+                self.emit(hint);
+            }
+            if let Some(offer) = brain.candidate_from_episodes(mem) {
+                if let Some(prompt) = brain.teach_prompt(self.lang, &offer) {
+                    self.emit(prompt);
+                    self.teach_offer = Some(offer);
+                }
+            }
+        } else if let Some(hint) = brain.miss_hint(self.lang, task, &[]) {
+            self.emit(hint);
+        }
+    }
+}
+
+fn module_toggle_msg(lang: Lang, id: &str, on: bool) -> String {
+    let state = if on { "on" } else { "off" };
+    match lang {
+        Lang::Tr => format!("modül {id}={state}"),
+        Lang::En => format!("module {id}={state}"),
     }
 }
 

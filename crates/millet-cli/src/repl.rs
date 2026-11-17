@@ -9,8 +9,13 @@ pub fn run(agent: Agent<Thinking>) -> io::Result<()> {
     let mut stdout = io::stdout();
     let mut lines = stdin.lock().lines();
     loop {
+        let badges = session.module_badges();
         let prompt = session.input_prompt();
-        write!(stdout, "{prompt}")?;
+        if badges.is_empty() {
+            write!(stdout, "{prompt}")?;
+        } else {
+            write!(stdout, "{badges} {prompt}")?;
+        }
         stdout.flush()?;
         let Some(line) = lines.next() else {
             break;

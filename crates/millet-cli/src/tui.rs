@@ -192,6 +192,12 @@ fn is_activity_detail(msg: &str) -> bool {
         || msg.starts_with("onaylandı")
         || msg.starts_with("beyin:")
         || msg.starts_with("brain:")
+        || msg.starts_with("yetki:")
+        || msg.starts_with("privilege:")
+        || msg.starts_with("modül ")
+        || msg.starts_with("module ")
+        || msg.starts_with("modüller:")
+        || msg.starts_with("modules:")
         || msg.starts_with("--y ")
 }
 
@@ -546,7 +552,12 @@ fn render_input(
         theme.cursor_blur()
     };
     let show_caret = if focused { cursor_on } else { true };
-    let mut spans = vec![Span::styled(session.input_prompt(), theme.prompt())];
+    let badges = session.module_badges();
+    let mut spans = Vec::new();
+    if !badges.is_empty() {
+        spans.push(Span::styled(format!("{badges} "), theme.status()));
+    }
+    spans.push(Span::styled(session.input_prompt(), theme.prompt()));
     if input.is_empty() {
         if show_caret {
             spans.push(Span::styled("█", caret_style));

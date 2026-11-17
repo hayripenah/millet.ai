@@ -58,6 +58,12 @@ pub const MENU: &[MenuEntry] = &[
         flags: "--tr|--en",
     },
     MenuEntry {
+        cmd: "/module",
+        desc_en: "toggle optional modules",
+        desc_tr: "isteğe bağlı modülleri aç/kapa",
+        flags: "--chat|--brain|--list",
+    },
+    MenuEntry {
         cmd: "/observe",
         desc_en: "run read-only command",
         desc_tr: "salt-okunur komut çalıştır",
@@ -378,6 +384,17 @@ mod tests {
         assert!(cmd.has_flag("tr"));
         let cmd = parse_slash("/lang --en").unwrap();
         assert!(cmd.has_flag("en"));
+    }
+
+    #[test]
+    fn parse_module_flags() {
+        let cmd = parse_slash("/module --chat --brain").unwrap();
+        assert_eq!(cmd.name, "module");
+        assert!(cmd.has_flag("chat"));
+        assert!(cmd.has_flag("brain"));
+        let list = parse_slash("/module --list").unwrap();
+        assert!(list.has_flag("list"));
+        assert!(MENU.iter().any(|e| e.cmd == "/module"));
     }
 
     #[test]

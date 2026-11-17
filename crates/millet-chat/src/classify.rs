@@ -1,3 +1,6 @@
+//! Rule-table intent classifier. Pure CPU, O(text); no I/O / network.
+//! Host MUST gate calls behind Chat enable (`/module --chat`).
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     Tr,

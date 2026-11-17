@@ -1,12 +1,75 @@
 #![forbid(unsafe_code)]
 
 use millet_chat::Lang;
-use millet_core::embed_text;
+use millet_core::{embed_text, Access, Step};
 use millet_memory::MemoryDb;
 
-const SOFT_THRESHOLD: f32 = 0.55;
-const CANDIDATES: usize = 6;
-const SUCCESS_BOOST: f32 = 0.08;
+pub const MODULE_ID: &str = "brain";
+pub const MODULE_FLAG: &str = "--brain";
+pub const BADGE_TR: &str = "[Beyin]";
+pub const BADGE_EN: &str = "[Brain]";
+
+pub const EMBED_DIM: usize = 64;
+pub const SOFT_THRESHOLD: f32 = 0.55;
+pub const CANDIDATES: usize = 6;
+pub const DEFAULT_HINT_LIMIT: usize = 3;
+pub const TEACH_WINDOW: usize = 3;
+pub const SUCCESS_BOOST: f32 = 0.08;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Brain {
+    enabled: bool,
+}
+
+impl Brain {
+    pub const fn new() -> Self {
+        Self { enabled: false }
+    }
+
+    pub const fn enabled() -> Self {
+        Self { enabled: true }
+    }
+
+    pub fn enable(&mut self) {
+        self.enabled = true;
+    }
+
+    pub fn disable(&mut self) {
+        self.enabled = false;
+    }
+
+    pub const fn is_enabled(self) -> bool {
+        self.enabled
+    }
+
+    pub fn rank_near(&self, db: &MemoryDb, intent: &str, limit: usize) -> Vec<CrystalHint> {
+        if !self.enabled {
+            return Vec::new();
+        }
+        rank_near(db, intent, limit)
+    }
+
+    pub fn miss_hint(&self, lang: Lang, task: &str, near: &[CrystalHint]) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        Some(format_miss_hint(lang, task, near))
+    }
+
+    pub fn teach_prompt(&self, lang: Lang, offer: &TeachOffer) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        Some(format_teach_prompt(lang, offer))
+    }
+
+    pub fn candidate_from_episodes(&self, db: &MemoryDb) -> Option<TeachOffer> {
+        if !self.enabled {
+            return None;
+        }
+        candidate_from_episodes(db)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrystalHint {
@@ -20,6 +83,13 @@ pub struct CrystalHint {
 pub struct TeachOffer {
     pub name: String,
     pub commands: Vec<String>,
+}
+
+pub fn badge(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Tr => BADGE_TR,
+        Lang::En => BADGE_EN,
+    }
 }
 
 pub fn rank_near(db: &MemoryDb, intent: &str, limit: usize) -> Vec<CrystalHint> {
@@ -47,7 +117,8 @@ pub fn rank_near(db: &MemoryDb, intent: &str, limit: usize) -> Vec<CrystalHint> 
         });
     }
     out.sort_by(|a, b| b.score.total_cmp(&a.score));
-    out.truncate(limit.max(1));
+    let cap = if limit == 0 { 1 } else { limit };
+    out.truncate(cap);
     out
 }
 
@@ -97,7 +168,6 @@ pub fn format_teach_prompt(lang: Lang, offer: &TeachOffer) -> String {
     }
 }
 
-/// Build a teach offer from the latest successful episodes that are not already crystals.
 pub fn candidate_from_episodes(db: &MemoryDb) -> Option<TeachOffer> {
     let mut cmds: Vec<String> = Vec::new();
     for ep in db.episodes().iter().rev() {
@@ -112,7 +182,7 @@ pub fn candidate_from_episodes(db: &MemoryDb) -> Option<TeachOffer> {
             continue;
         }
         cmds.push(cmd.to_owned());
-        if cmds.len() >= 3 {
+        if cmds.len() >= TEACH_WINDOW {
             break;
         }
     }
@@ -122,8 +192,7 @@ pub fn candidate_from_episodes(db: &MemoryDb) -> Option<TeachOffer> {
     }
     let name = cmds.first()?.clone();
     let already = db.crystals().iter().any(|c| {
-        c.name == name
-            || c.steps.iter().any(|t| t.command.ends_with(name.as_str()))
+        c.name == name || c.steps.iter().any(|t| t.command.ends_with(name.as_str()))
     });
     if already {
         return None;
@@ -132,6 +201,54 @@ pub fn candidate_from_episodes(db: &MemoryDb) -> Option<TeachOffer> {
         name,
         commands: cmds,
     })
+}
+
+/// Host privilege gate: true means user `--y`/`--n` consent is required before Execution.
+pub fn access_needs_privilege(access: &Access) -> bool {
+    matches!(access, Access::Unconfined)
+}
+
+pub fn command_needs_privilege(command: &str) -> bool {
+    let lower = command.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let head = lower.split_whitespace().next().unwrap_or("");
+    matches!(
+        head,
+        "sudo"
+            | "doas"
+            | "pkexec"
+            | "runas"
+            | "su"
+            | "sudoedit"
+            | "machinectl"
+            | "nsenter"
+    ) || lower.starts_with("sudo ")
+        || lower.starts_with("doas ")
+        || lower.starts_with("pkexec ")
+        || lower.starts_with("runas ")
+        || lower.contains(" elevat")
+        || lower.contains("--elevat")
+}
+
+pub fn step_needs_privilege(step: &Step) -> bool {
+    access_needs_privilege(step.access()) || command_needs_privilege(step.command())
+}
+
+pub fn plan_needs_privilege(steps: &[Step]) -> bool {
+    steps.iter().any(step_needs_privilege)
+}
+
+pub fn format_privilege_consent(lang: Lang, command: &str) -> String {
+    match lang {
+        Lang::Tr => format!(
+            "beyin: «{command}» yükseltilmiş / Unconfined yetki ister — onay: --y · red: --n"
+        ),
+        Lang::En => format!(
+            "brain: «{command}» needs elevated / Unconfined privilege — approve: --y · deny: --n"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -151,6 +268,62 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
         (MemoryDb::create(&path).unwrap(), path)
+    }
+
+    #[test]
+    fn default_disabled_is_noop() {
+        let (mut db, path) = tmp_db();
+        let emb = embed_text("whoami identity");
+        db.put_crystal(SkillCrystal {
+            id: 1,
+            name: "whoami identity".into(),
+            steps: vec![
+                StepTemplate {
+                    command: "P".into(),
+                },
+                StepTemplate {
+                    command: "R\twhoami".into(),
+                },
+            ],
+            success_count: 5,
+            embedding: emb,
+        })
+        .unwrap();
+        let brain = Brain::new();
+        assert!(!brain.is_enabled());
+        assert!(brain.rank_near(&db, "whoami identity check", 3).is_empty());
+        assert!(brain.candidate_from_episodes(&db).is_none());
+        assert!(brain.miss_hint(Lang::En, "x", &[]).is_none());
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn enable_allows_recall() {
+        let (mut db, path) = tmp_db();
+        let emb = embed_text("whoami identity");
+        db.put_crystal(SkillCrystal {
+            id: 1,
+            name: "whoami identity".into(),
+            steps: vec![
+                StepTemplate {
+                    command: "P".into(),
+                },
+                StepTemplate {
+                    command: "R\twhoami".into(),
+                },
+            ],
+            success_count: 5,
+            embedding: emb,
+        })
+        .unwrap();
+        let mut brain = Brain::new();
+        brain.enable();
+        let near = brain.rank_near(&db, "whoami identity check", 3);
+        assert!(!near.is_empty());
+        assert!(near[0].score >= SOFT_THRESHOLD);
+        drop(db);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -201,6 +374,33 @@ mod tests {
         .unwrap();
         let offer = candidate_from_episodes(&db).unwrap();
         assert_eq!(offer.commands.len(), 2);
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn privilege_marks_unconfined_and_sudo() {
+        assert!(access_needs_privilege(&Access::Unconfined));
+        assert!(!access_needs_privilege(&Access::ReadOnly));
+        assert!(command_needs_privilege("sudo apt update"));
+        assert!(command_needs_privilege("pkexec bash"));
+        assert!(!command_needs_privilege("whoami"));
+        let elev = Step::new("id").unconfined();
+        assert!(step_needs_privilege(&elev));
+        assert!(plan_needs_privilege(&[Step::new("ls"), elev]));
+        assert!(!plan_needs_privilege(&[Step::new("ls")]));
+    }
+
+    #[test]
+    fn badges_bilingual() {
+        assert_eq!(badge(Lang::Tr), "[Beyin]");
+        assert_eq!(badge(Lang::En), "[Brain]");
+    }
+
+    #[test]
+    fn empty_recall_ok() {
+        let (db, path) = tmp_db();
+        assert!(rank_near(&db, "nothing matches", 3).is_empty());
         drop(db);
         let _ = std::fs::remove_file(path);
     }

@@ -1,3 +1,6 @@
+use std::sync::OnceLock;
+
+/// Compact dialogue strings. Missing keys stay empty (silent degrade; never panic).
 #[derive(Debug, Clone)]
 pub struct LanguagePack {
     pub greet: String,
@@ -10,15 +13,19 @@ pub struct LanguagePack {
     pub hint: String,
 }
 
-pub fn language_pack(lang: crate::Lang) -> LanguagePack {
+/// Cached pack reference — parse once per language (edge: avoid hot-path realloc).
+pub fn language_pack(lang: crate::Lang) -> &'static LanguagePack {
     match lang {
-        crate::Lang::Tr => parse_pack(include_str!("../packs/tr.toml")),
-        crate::Lang::En => parse_pack(include_str!("../packs/en.toml")),
+        crate::Lang::Tr => TR.get_or_init(|| parse_pack(include_str!("../packs/tr.toml"))),
+        crate::Lang::En => EN.get_or_init(|| parse_pack(include_str!("../packs/en.toml"))),
     }
 }
 
+static TR: OnceLock<LanguagePack> = OnceLock::new();
+static EN: OnceLock<LanguagePack> = OnceLock::new();
+
 pub fn hint_line(lang: crate::Lang) -> String {
-    language_pack(lang).hint
+    language_pack(lang).hint.clone()
 }
 
 fn parse_pack(src: &str) -> LanguagePack {
