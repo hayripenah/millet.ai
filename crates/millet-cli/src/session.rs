@@ -1,19 +1,25 @@
+use crate::orchestrator::{self, OrchResult};
+use crate::router::{self, ModuleFlags, ModuleNeed};
 use crate::syntax::{self, command_menu, SlashCmd};
 use crate::ui;
 use millet_brain::{plan_needs_privilege, step_needs_privilege, Brain, TeachOffer};
 use millet_chat::{
-    clarify_if_enabled, interpret_if_enabled, resolve_lang, ChatGate, ChatTurn, Lang,
+    clarify_if_enabled, resolve_lang, ChatGate, ChatTurn, Lang,
 };
 use millet_code;
 use millet_core::{
-    Access, Agent, AuditEntry, Domain, Execution, Feedback, Learned, NetworkPolicy, Origin, Plan,
-    ReadOnlyCommand, Step, Thinking,
+    Access, Agent, AuditEntry, Domain, Execution, Feedback, FetchError, Learned, NetworkPolicy,
+    Origin, Plan, ReadOnlyCommand, Step, Thinking,
 };
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ModuleFlags {
-    pub chat: bool,
-    pub brain: bool,
+const ANSWER_SLM_TOKENS: usize = 192;
+const EVIDENCE_CHARS: usize = 800;
+
+struct ConsentPending {
+    need: ModuleNeed,
+    prompt: String,
+    /// If true, user already denied enable — run degraded without re-prompting.
+    degraded: bool,
 }
 
 enum PrivilegePending {
@@ -47,6 +53,7 @@ pub struct Session {
     modules: ModuleFlags,
     teach_offer: Option<TeachOffer>,
     privilege_pending: Option<PrivilegePending>,
+    consent_pending: Option<ConsentPending>,
     turns: u32,
 }
 
@@ -63,6 +70,7 @@ impl Session {
             modules: ModuleFlags::default(),
             teach_offer: None,
             privilege_pending: None,
+            consent_pending: None,
             turns: 0,
         }
     }
@@ -102,50 +110,15 @@ impl Session {
         out
     }
 
+    /// Header chrome: active module badges only (no ready/net/slm/crystal/draft).
     pub fn status_line(&self) -> String {
-        let badges = self.module_badges();
-        let badge_sep = if badges.is_empty() {
-            String::new()
-        } else {
-            format!("{badges} · ")
-        };
-        match self.state.as_ref() {
-            Some(State::Thinking {
-                agent,
-                draft,
-                pending,
-            }) => {
-                let phase = if self.privilege_pending.is_some() {
-                    "privilege"
-                } else if pending.is_some() {
-                    "plan ready"
-                } else if !draft.is_empty() {
-                    "drafting"
-                } else {
-                    "ready"
-                };
-                format!(
-                    "{phase} · {badge_sep}net={} · slm={} · tok={} · crystals={} · draft={}",
-                    net_label(agent.policy()),
-                    slm_label(agent),
-                    agent.tokens_used(),
-                    agent.memory().map(|m| m.crystals().len()).unwrap_or(0),
-                    draft.len(),
-                )
-            }
-            Some(State::Executing { agent }) => format!(
-                "running · {badge_sep}net={} · slm={} · steps={} · audit={} · tok={}",
-                net_label(agent.policy()),
-                slm_label(agent),
-                agent.plan().steps().len(),
-                agent.audit().entries().len(),
-                agent.tokens_used()
-            ),
-            None => "idle".into(),
-        }
+        self.module_badges()
     }
 
     pub fn hint_line(&self) -> String {
+        if self.consent_pending.as_ref().is_some_and(|c| !c.degraded) {
+            return ui::hint_consent(self.lang).into();
+        }
         if self.privilege_pending.is_some() {
             return ui::hint_privilege(self.lang).into();
         }
@@ -170,9 +143,16 @@ impl Session {
             })
         ) || self.teach_offer.is_some()
             || self.privilege_pending.is_some()
+            || self
+                .consent_pending
+                .as_ref()
+                .is_some_and(|c| !c.degraded)
     }
 
     pub fn input_prompt(&self) -> &'static str {
+        if self.consent_pending.as_ref().is_some_and(|c| !c.degraded) {
+            return "consent › ";
+        }
         if self.privilege_pending.is_some() {
             return "privilege › ";
         }
@@ -496,7 +476,24 @@ impl Session {
                         return self.thinking_yes(agent, draft, pending);
                     }
                     "no" => {
-                        if self.privilege_pending.take().is_some() {
+                        if let Some(mut c) = self.consent_pending.take() {
+                            if !c.degraded {
+                                self.emit(ui::capability_denied(self.lang));
+                                c.degraded = true;
+                                let prompt = c.prompt.clone();
+                                self.consent_pending = Some(c);
+                                self.run_orchestrated(
+                                    &mut agent,
+                                    &mut draft,
+                                    &mut pending,
+                                    &prompt,
+                                    true,
+                                );
+                                self.consent_pending = None;
+                            } else {
+                                self.emit("nothing to cancel");
+                            }
+                        } else if self.privilege_pending.take().is_some() {
                             pending = None;
                             draft.clear();
                             self.emit(ui::privilege_denied(self.lang));
@@ -631,10 +628,39 @@ impl Session {
 
     fn thinking_yes(
         &mut self,
-        agent: Agent<Thinking>,
-        draft: Vec<Step>,
+        mut agent: Agent<Thinking>,
+        mut draft: Vec<Step>,
         mut pending: Option<Plan>,
     ) -> bool {
+        if let Some(consent) = self.consent_pending.take() {
+            if !consent.degraded {
+                let pending_need = consent.need.pending_consent(&self.modules, agent.policy());
+                if pending_need.chat {
+                    self.modules.chat = true;
+                    self.emit(module_toggle_msg(self.lang, "chat", true));
+                }
+                if pending_need.brain {
+                    self.modules.brain = true;
+                    self.emit(module_toggle_msg(self.lang, "brain", true));
+                }
+                for host in &pending_need.net_hosts {
+                    if agent.allow_host(host).is_ok() {
+                        self.emit(format!("allowed host: {host}"));
+                    } else {
+                        self.emit(format!("invalid host: {host}"));
+                    }
+                }
+                let prompt = consent.prompt;
+                self.run_orchestrated(&mut agent, &mut draft, &mut pending, &prompt, false);
+                self.state = Some(State::Thinking {
+                    agent,
+                    draft,
+                    pending,
+                });
+                return false;
+            }
+            // degraded leftover — fall through
+        }
         if let Some(privp) = self.privilege_pending.take() {
             return self.finish_privilege(agent, privp);
         }
@@ -792,17 +818,34 @@ impl Session {
             return false;
         };
 
-        let turn = match interpret_if_enabled(self.chat_gate(), line, self.lang) {
-            Some(t) => t,
-            None => ChatTurn::ForwardTask(line.trim().to_owned()),
-        };
+        // Clear stale degraded consent when a new prompt arrives
+        self.consent_pending = None;
 
-        match turn {
-            ChatTurn::Reply(msg) => self.emit(msg),
-            ChatTurn::ForwardTask(task) => {
-                self.handle_forward_task(&mut agent, &mut draft, &mut pending, &task, line);
+        let need = router::route(line, &self.modules, agent.policy());
+        if need.requires_enable_or_net(&self.modules, agent.policy()) {
+            let pending_need = need.pending_consent(&self.modules, agent.policy());
+            for msg in ui::capability_consent(
+                self.lang,
+                pending_need.chat,
+                pending_need.brain,
+                &pending_need.net_hosts,
+            ) {
+                self.emit(msg);
             }
+            self.consent_pending = Some(ConsentPending {
+                need,
+                prompt: line.trim().to_owned(),
+                degraded: false,
+            });
+            self.state = Some(State::Thinking {
+                agent,
+                draft,
+                pending,
+            });
+            return false;
         }
+
+        self.run_orchestrated(&mut agent, &mut draft, &mut pending, line, false);
 
         self.state = Some(State::Thinking {
             agent,
@@ -810,6 +853,207 @@ impl Session {
             pending,
         });
         false
+    }
+
+    fn run_orchestrated(
+        &mut self,
+        agent: &mut Agent<Thinking>,
+        draft: &mut Vec<Step>,
+        pending: &mut Option<Plan>,
+        line: &str,
+        degraded: bool,
+    ) {
+        let chat_on = self.modules.chat;
+        let brain_on = self.modules.brain;
+        let orch = orchestrator::run(line, self.lang, chat_on, brain_on, agent.memory());
+
+        let _ = orch.mode;
+
+        let evidence = self.collect_evidence(agent, line, degraded);
+        self.apply_orch_result(agent, draft, pending, line, &orch, &evidence);
+    }
+
+    fn collect_evidence(
+        &mut self,
+        agent: &mut Agent<Thinking>,
+        line: &str,
+        degraded: bool,
+    ) -> String {
+        if degraded {
+            return String::new();
+        }
+        let hosts = router::extract_hosts(line);
+        let mut evidence = String::new();
+        for host in hosts {
+            let Some(domain) = Domain::new(&host) else {
+                continue;
+            };
+            if !agent.policy().allows(&domain) {
+                // Mid-turn deny → raise consent once more for this host
+                let mut need = ModuleNeed::default();
+                need.net_hosts.push(host.clone());
+                if need.requires_enable_or_net(&self.modules, agent.policy()) {
+                    for msg in ui::capability_consent(self.lang, false, false, &need.net_hosts) {
+                        self.emit(msg);
+                    }
+                    self.consent_pending = Some(ConsentPending {
+                        need: router::route(line, &self.modules, agent.policy()),
+                        prompt: line.trim().to_owned(),
+                        degraded: false,
+                    });
+                }
+                continue;
+            }
+            let url = format!("https://{host}/");
+            match agent.fetch(&url) {
+                Ok(resp) => {
+                    let body = String::from_utf8_lossy(&resp.body);
+                    let snip: String = body.chars().take(EVIDENCE_CHARS).collect();
+                    if !evidence.is_empty() {
+                        evidence.push_str("\n---\n");
+                    }
+                    evidence.push_str(&format!("GET {} → {}\n{snip}", resp.url, resp.status));
+                }
+                Err(FetchError::Disabled) | Err(FetchError::Denied { .. }) => {
+                    let mut need = ModuleNeed::default();
+                    need.net_hosts.push(host);
+                    for msg in ui::capability_consent(self.lang, false, false, &need.net_hosts) {
+                        self.emit(msg);
+                    }
+                    self.consent_pending = Some(ConsentPending {
+                        need: {
+                            let mut n = router::route(line, &self.modules, agent.policy());
+                            n.net_hosts = need.net_hosts;
+                            n
+                        },
+                        prompt: line.trim().to_owned(),
+                        degraded: false,
+                    });
+                }
+                Err(e) => self.emit(format!("fetch error: {e:?}")),
+            }
+        }
+        evidence
+    }
+
+    fn apply_orch_result(
+        &mut self,
+        agent: &mut Agent<Thinking>,
+        draft: &mut Vec<Step>,
+        pending: &mut Option<Plan>,
+        line: &str,
+        orch: &OrchResult,
+        evidence: &str,
+    ) {
+        let mut handled_answer = false;
+        let mut forwarded: Option<String> = None;
+
+        if let Some(chat) = &orch.chat {
+            match &chat.turn {
+                ChatTurn::Reply(msg) => self.emit(msg.clone()),
+                ChatTurn::Answer(prompt) => {
+                    handled_answer = true;
+                    let outline = chat
+                        .outline
+                        .clone()
+                        .unwrap_or_else(|| millet_chat::answer_outline(self.lang, prompt));
+                    let slm_fill = match agent.generate_text(
+                        &format!("Answer clearly:\n{prompt}\n"),
+                        ANSWER_SLM_TOKENS,
+                    ) {
+                        Ok(Some((text, _))) => Some(text),
+                        Ok(None) => None,
+                        Err(e) => {
+                            self.emit(format!("slm error: {e:?}"));
+                            None
+                        }
+                    };
+                    let rich = orchestrator::compose_rich_answer(
+                        self.lang,
+                        prompt,
+                        &outline,
+                        evidence,
+                        slm_fill.as_deref(),
+                    );
+                    self.emit(rich);
+                }
+                ChatTurn::ForwardTask(task) => {
+                    forwarded = Some(task.clone());
+                }
+            }
+        }
+
+        let brain_steps = orch
+            .brain
+            .as_ref()
+            .map(|b| b.steps.clone())
+            .unwrap_or_default();
+
+        if !brain_steps.is_empty() {
+            draft.clear();
+            *pending = Some(agent.propose_for(line, &[], brain_steps));
+            self.emit(match self.lang {
+                Lang::Tr => format!("beyin ops planı: {line}"),
+                Lang::En => format!("brain ops plan: {line}"),
+            });
+            for pline in plan_lines(pending.as_ref().unwrap()) {
+                self.emit(pline);
+            }
+            self.emit(match self.lang {
+                Lang::Tr => "--y çalıştır+öğren · --n iptal · /approve adım modu",
+                Lang::En => "--y run+learn · --n cancel · /approve step mode",
+            });
+            if let Some(b) = &orch.brain {
+                if let Some(offer) = &b.teach {
+                    if let Some(prompt) = self.brain_gate().teach_prompt(self.lang, offer) {
+                        self.emit(prompt);
+                        self.teach_offer = Some(offer.clone());
+                    }
+                }
+            }
+            return;
+        }
+
+        if let Some(task) = forwarded {
+            self.handle_forward_task(agent, draft, pending, &task, line);
+            if let Some(b) = &orch.brain {
+                if pending.is_none() {
+                    if let Some(mem) = agent.memory() {
+                        if !b.near.is_empty() {
+                            if let Some(hint) =
+                                self.brain_gate().miss_hint(self.lang, &task, &b.near)
+                            {
+                                self.emit(hint);
+                            }
+                        }
+                        let _ = mem;
+                    }
+                }
+            }
+            return;
+        }
+
+        if handled_answer {
+            return;
+        }
+
+        // No chat muscle / no reply: treat as forward task (core plan path)
+        if orch.chat.is_none() {
+            self.handle_forward_task(agent, draft, pending, line.trim(), line);
+            if let Some(b) = &orch.brain {
+                if pending.is_none() && self.modules.brain {
+                    if let Some(hint) = self.brain_gate().miss_hint(self.lang, line, &b.near) {
+                        self.emit(hint);
+                    }
+                    if let Some(offer) = &b.teach {
+                        if let Some(prompt) = self.brain_gate().teach_prompt(self.lang, offer) {
+                            self.emit(prompt);
+                            self.teach_offer = Some(offer.clone());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn handle_forward_task(

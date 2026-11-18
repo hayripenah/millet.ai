@@ -1,9 +1,10 @@
 use ratatui::style::{Color, Modifier, Style};
 
-/// Palette follows `millet_ui_rules.md`: gray/black base; accent only for brand, `/cmd`, `--flags`.
+/// Palette: gray/black base; lilac brand; green active modules; accents for `/` and `--`.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub title: Color,
+    pub module: Color,
     pub subtitle: Color,
     pub status: Color,
     pub command: Color,
@@ -12,6 +13,7 @@ pub struct Palette {
     pub text: Color,
     pub menu_desc: Color,
     pub user: Color,
+    pub user_box: Color,
     pub reply: Color,
     pub agent: Color,
     pub system: Color,
@@ -28,8 +30,10 @@ pub struct Palette {
 
 impl Palette {
     pub const DEFAULT: Self = Self {
-        // Accents (allowed)
-        title: Color::Rgb(110, 231, 183),
+        // Brand: lilac; active module: bright green
+        title: Color::Rgb(196, 167, 231),
+        module: Color::Rgb(74, 222, 128),
+        // Semantic accents
         command: Color::Rgb(125, 211, 252),
         flag: Color::Rgb(251, 191, 36),
         value: Color::Rgb(186, 186, 186),
@@ -38,7 +42,8 @@ impl Palette {
         status: Color::Rgb(100, 116, 139),
         text: Color::Rgb(226, 232, 240),
         menu_desc: Color::Rgb(160, 160, 160),
-        user: Color::Rgb(200, 200, 200),
+        user: Color::Rgb(150, 150, 150),
+        user_box: Color::Rgb(70, 70, 70),
         reply: Color::Rgb(210, 210, 210),
         agent: Color::Rgb(140, 140, 140),
         system: Color::Rgb(110, 110, 110),
@@ -69,6 +74,12 @@ impl Theme {
     pub fn title(&self) -> Style {
         Style::default()
             .fg(self.palette.title)
+            .add_modifier(Modifier::BOLD)
+    }
+
+    pub fn module(&self) -> Style {
+        Style::default()
+            .fg(self.palette.module)
             .add_modifier(Modifier::BOLD)
     }
 
@@ -103,9 +114,11 @@ impl Theme {
     }
 
     pub fn user(&self) -> Style {
-        Style::default()
-            .fg(self.palette.user)
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(self.palette.user)
+    }
+
+    pub fn user_box(&self) -> Style {
+        Style::default().fg(self.palette.user_box)
     }
 
     pub fn reply(&self) -> Style {

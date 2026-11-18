@@ -69,6 +69,14 @@ impl Brain {
         }
         candidate_from_episodes(db)
     }
+
+    /// Propose read-only (and privilege-marked) ops steps — Thinking only; host executes.
+    pub fn draft_ops(&self, prompt: &str) -> Vec<Step> {
+        if !self.enabled {
+            return Vec::new();
+        }
+        draft_ops_steps(prompt)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -201,6 +209,120 @@ pub fn candidate_from_episodes(db: &MemoryDb) -> Option<TeachOffer> {
         name,
         commands: cmds,
     })
+}
+
+/// Deterministic ops plan templates from prompt (RO first). Never opens sockets.
+pub fn draft_ops_steps(prompt: &str) -> Vec<Step> {
+    let lower: String = prompt.chars().flat_map(char::to_lowercase).collect();
+    let folded = lower
+        .chars()
+        .map(|c| match c {
+            'ı' | 'İ' => 'i',
+            'ş' | 'Ş' => 's',
+            'ğ' | 'Ğ' => 'g',
+            'ü' | 'Ü' => 'u',
+            'ö' | 'Ö' => 'o',
+            'ç' | 'Ç' => 'c',
+            other => other,
+        })
+        .collect::<String>();
+
+    let mut cmds: Vec<String> = Vec::new();
+
+    if folded.contains("whoami") || folded.contains("kullanici") || folded.contains("identity") {
+        push_cmd(&mut cmds, "whoami");
+    }
+    if folded.contains("hostname") || folded.contains("makine") || folded.contains("host name") {
+        push_cmd(&mut cmds, "hostname");
+    }
+    if folded.contains("uname") || folded.contains("kernel") || folded.contains("os ") {
+        push_cmd(&mut cmds, "uname");
+    }
+    if folded.contains(" process")
+        || folded.contains("process ")
+        || folded.contains("islem")
+        || folded.split_whitespace().any(|w| w == "ps")
+    {
+        push_cmd(&mut cmds, "ps");
+    }
+    if folded.contains("disk")
+        || folded.contains("storage")
+        || folded.split_whitespace().any(|w| w == "df")
+    {
+        push_cmd(&mut cmds, "df");
+    }
+    if folded.contains("ipconfig")
+        || folded.contains("ifconfig")
+        || folded.contains("network")
+        || folded.contains("ag ")
+        || folded.contains(" ag")
+    {
+        #[cfg(windows)]
+        push_cmd(&mut cmds, "ipconfig");
+        #[cfg(not(windows))]
+        push_cmd(&mut cmds, "uname");
+    }
+    if folded.contains("systeminfo") || folded.contains("sistem") || folded.contains("system") {
+        #[cfg(windows)]
+        push_cmd(&mut cmds, "systeminfo");
+        #[cfg(not(windows))]
+        {
+            push_cmd(&mut cmds, "uname");
+            push_cmd(&mut cmds, "whoami");
+        }
+    }
+    if folded.contains("terminal") || folded.contains("shell") || folded.contains("kontrol") {
+        push_cmd(&mut cmds, "whoami");
+        push_cmd(&mut cmds, "uname");
+    }
+
+    for token in prompt.split_whitespace() {
+        let t = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+        let tl = t.to_ascii_lowercase();
+        if matches!(
+            tl.as_str(),
+            "whoami" | "hostname" | "uname" | "ps" | "df" | "ipconfig" | "systeminfo" | "ls"
+        ) {
+            push_cmd(&mut cmds, &tl);
+        }
+    }
+
+    if cmds.is_empty()
+        && (folded.contains("sistem")
+            || folded.contains("system")
+            || folded.contains("terminal")
+            || folded.contains("ayar")
+            || folded.contains("network")
+            || folded.contains("ag "))
+    {
+        push_cmd(&mut cmds, "whoami");
+        push_cmd(&mut cmds, "uname");
+    }
+
+    if (folded.contains("sudo")
+        || folded.contains("pkexec")
+        || folded.contains("runas")
+        || folded.contains("admin")
+        || folded.contains("root"))
+        && cmds.is_empty()
+    {
+        push_cmd(&mut cmds, "whoami");
+    }
+
+    let mut steps: Vec<Step> = cmds.into_iter().map(Step::new).collect();
+    if folded.contains("sudo ") || folded.starts_with("sudo") {
+        if let Some(base) = steps.first().map(|s| s.command().to_owned()) {
+            steps = vec![Step::new(format!("sudo {base}")).unconfined()];
+        }
+    }
+
+    steps
+}
+
+fn push_cmd(cmds: &mut Vec<String>, cmd: &str) {
+    if !cmds.iter().any(|c| c == cmd) {
+        cmds.push(cmd.to_owned());
+    }
 }
 
 /// Host privilege gate: true means user `--y`/`--n` consent is required before Execution.
@@ -403,5 +525,13 @@ mod tests {
         assert!(rank_near(&db, "nothing matches", 3).is_empty());
         drop(db);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn draft_ops_whoami_and_disabled_noop() {
+        assert!(Brain::new().draft_ops("whoami çalıştır").is_empty());
+        let steps = Brain::enabled().draft_ops("whoami ve hostname kontrol");
+        assert!(steps.iter().any(|s| s.command() == "whoami"));
+        assert!(steps.iter().any(|s| s.command() == "hostname"));
     }
 }

@@ -68,6 +68,49 @@ pub fn privilege_denied(lang: Lang) -> &'static str {
     }
 }
 
+pub fn hint_consent(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Tr => "--y yetenekleri aç · --n kısıtlı devam · /help · ctrl+c çık",
+        Lang::En => "--y enable capabilities · --n continue limited · /help · ctrl+c exit",
+    }
+}
+
+pub fn capability_consent(
+    lang: Lang,
+    chat: bool,
+    brain: bool,
+    hosts: &[String],
+) -> Vec<String> {
+    let mut parts = Vec::new();
+    if chat {
+        parts.push(millet_chat::badge(lang).to_string());
+    }
+    if brain {
+        parts.push(millet_brain::badge(lang).to_string());
+    }
+    for h in hosts {
+        parts.push(h.clone());
+    }
+    let list = parts.join(" · ");
+    vec![
+        match lang {
+            Lang::Tr => format!("izin: {list}"),
+            Lang::En => format!("allow: {list}"),
+        },
+        match lang {
+            Lang::Tr => "--y onay · --n geç".into(),
+            Lang::En => "--y approve · --n skip".into(),
+        },
+    ]
+}
+
+pub fn capability_denied(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Tr => "yetenek reddedildi — kısıtlı yolda devam",
+        Lang::En => "capabilities denied — continuing on the limited path",
+    }
+}
+
 pub fn hint_exec(lang: Lang) -> &'static str {
     match lang {
         Lang::Tr => "--y çalıştır+öğren · --n abort · /step · /done --feedback + · ctrl+c çık",
@@ -88,8 +131,8 @@ pub fn footer(lang: Lang) -> &'static str {
 
 pub fn prompt_title(lang: Lang) -> &'static str {
     match lang {
-        Lang::Tr => " girdi ",
-        Lang::En => " prompt ",
+        Lang::Tr => " GİRDİ ",
+        Lang::En => " PROMPT ",
     }
 }
 
@@ -109,15 +152,15 @@ pub fn cleared(lang: Lang) -> &'static str {
 
 pub fn chat_title(lang: Lang) -> &'static str {
     match lang {
-        Lang::Tr => " sohbet ",
-        Lang::En => " chat ",
+        Lang::Tr => " SOHBET ",
+        Lang::En => " CHAT ",
     }
 }
 
 pub fn commands_title(lang: Lang) -> &'static str {
     match lang {
-        Lang::Tr => " komutlar ",
-        Lang::En => " commands ",
+        Lang::Tr => " KOMUTLAR ",
+        Lang::En => " COMMANDS ",
     }
 }
 

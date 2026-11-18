@@ -11,6 +11,8 @@ pub struct LanguagePack {
     pub clarify: String,
     pub understand: String,
     pub hint: String,
+    /// Lead line for Explain/Answer outlines.
+    pub answer_lead: String,
 }
 
 /// Cached pack reference — parse once per language (edge: avoid hot-path realloc).
@@ -37,6 +39,7 @@ fn parse_pack(src: &str) -> LanguagePack {
     let mut clarify = String::new();
     let mut understand = String::new();
     let mut hint = String::new();
+    let mut answer_lead = String::new();
 
     for line in src.lines() {
         let line = line.trim();
@@ -56,6 +59,7 @@ fn parse_pack(src: &str) -> LanguagePack {
             "clarify" => clarify = val,
             "understand" => understand = val,
             "hint" => hint = val,
+            "answer_lead" => answer_lead = val,
             _ => {}
         }
     }
@@ -69,6 +73,7 @@ fn parse_pack(src: &str) -> LanguagePack {
         clarify,
         understand,
         hint,
+        answer_lead,
     }
 }
 

@@ -304,16 +304,31 @@ impl ChatLine {
 
     fn flat_items<'a>(&'a self, theme: &Theme) -> Vec<ListItem<'a>> {
         match self {
-            Self::User(s) => vec![ListItem::new(Line::from(vec![
-                Span::styled("you  ", theme.user()),
-                Span::styled(s.as_str(), theme.text()),
-            ]))],
+            // Dim boxed prompt (opencode-style left bar); no "you" prefix.
+            Self::User(s) => {
+                let width = s.chars().count().clamp(12, 56);
+                let rule: String = "─".repeat(width);
+                vec![
+                    ListItem::new(Line::from(Span::styled(
+                        format!("┌{rule}"),
+                        theme.user_box(),
+                    ))),
+                    ListItem::new(Line::from(vec![
+                        Span::styled("│ ", theme.user_box()),
+                        Span::styled(s.as_str(), theme.user()),
+                    ])),
+                    ListItem::new(Line::from(Span::styled(
+                        format!("└{rule}"),
+                        theme.user_box(),
+                    ))),
+                ]
+            }
             Self::Agent(s) => vec![ListItem::new(Line::from(vec![
                 Span::styled("  ·  ", theme.agent()),
                 Span::styled(s.as_str(), theme.agent()),
             ]))],
             Self::Reply(s) => vec![ListItem::new(Line::from(vec![
-                Span::styled("mil  ", theme.prompt()),
+                Span::styled("  ", theme.reply()),
                 Span::styled(s.as_str(), theme.reply()),
             ]))],
             Self::System(s) => {
@@ -367,7 +382,7 @@ fn draw(
             .as_slice()
         } else if show_plan {
             [
-                Constraint::Length(4),
+                Constraint::Length(3),
                 Constraint::Min(5),
                 Constraint::Length(6),
                 Constraint::Length(1),
@@ -377,7 +392,7 @@ fn draw(
             .as_slice()
         } else {
             [
-                Constraint::Length(4),
+                Constraint::Length(3),
                 Constraint::Min(6),
                 Constraint::Length(1),
                 Constraint::Length(3),
@@ -483,37 +498,24 @@ fn render_brand(frame: &mut Frame, area: Rect, theme: &Theme, session: &Session,
             );
         }
         lines.push(Line::from(""));
-    } else {
         lines.push(
             Line::from(Span::styled(
-                format!("  {}", ui::brand()),
-                theme.title(),
+                format!("v{ver} · {}", ui::tagline(session.lang())),
+                theme.subtitle(),
             ))
-            .alignment(Alignment::Left),
+            .alignment(Alignment::Center),
         );
+    } else {
+        lines.push(
+            Line::from(Span::styled(ui::brand(), theme.title())).alignment(Alignment::Center),
+        );
+        let badges = session.status_line();
+        if !badges.is_empty() {
+            lines.push(
+                Line::from(Span::styled(badges, theme.module())).alignment(Alignment::Center),
+            );
+        }
     }
-    lines.push(
-        Line::from(Span::styled(
-            format!("v{ver} · {}", ui::tagline(session.lang())),
-            theme.subtitle(),
-        ))
-        .alignment(if home {
-            Alignment::Center
-        } else {
-            Alignment::Left
-        }),
-    );
-    lines.push(
-        Line::from(Span::styled(
-            format!("  {}", session.status_line()),
-            theme.status(),
-        ))
-        .alignment(if home {
-            Alignment::Center
-        } else {
-            Alignment::Left
-        }),
-    );
     let block = Block::default()
         .borders(Borders::BOTTOM)
         .border_style(theme.border());
@@ -555,7 +557,7 @@ fn render_input(
     let badges = session.module_badges();
     let mut spans = Vec::new();
     if !badges.is_empty() {
-        spans.push(Span::styled(format!("{badges} "), theme.status()));
+        spans.push(Span::styled(format!("{badges} "), theme.module()));
     }
     spans.push(Span::styled(session.input_prompt(), theme.prompt()));
     if input.is_empty() {

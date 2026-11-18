@@ -36,8 +36,9 @@ These rules apply to the optional **Brain / Beyin** capability module (`millet-b
 1. **Recall:** Embed intent, search local crystals (mmap DB), soft-rank near hits with success boost; skip retired crystals (`success_count == 0`).
 2. **Teach / crystal hints:** On miss, emit near-miss hints and optional `TeachOffer` from recent successful episodes; never force crystallize.
 3. **Rank-1 learn assist:** After host `conclude` / feedback, assist reinforce/penalize/crystallize paths already owned by core learning — Brain proposes or formats; core persists.
-4. **Layer order (mandatory):** Crystal recall (0 token) → SLM / core draft → manual / teach. Do not skip layers to “force” generation.
-5. **Out of scope:** Command execution, auto-approve, sandbox escape, cloud sync, unbounded dialogue generation.
+4. **Ops plan draft (Thinking only):** `draft_ops` / `draft_ops_steps` MAY emit candidate `Step` lists for terminal / network-check / settings **inspection** (read-only first; privilege marks when elevation heuristics hit). The **host** merges into a pending plan; **core** `Agent<Execution>` runs after approve (+ privilege consent). Brain MUST NOT execute, open sockets, or change `NetworkPolicy`.
+5. **Layer order (mandatory):** Crystal recall (0 token) → ops/SLM / core draft → manual / teach. Do not skip layers to “force” generation.
+6. **Out of scope:** Command execution, auto-approve, sandbox escape, cloud sync, unbounded dialogue generation, silent network allow.
 
 ---
 

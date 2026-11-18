@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 mod args;
+mod orchestrator;
 mod repl;
+mod router;
 mod session;
 mod syntax;
 mod theme;

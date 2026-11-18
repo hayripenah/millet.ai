@@ -61,10 +61,12 @@ English is the rule-file language. UI strings remain bilingual (`/lang --tr` | `
 
 ## 6. Dialogue & packs
 
-1. **API surface:** turns are `Reply(String)` | `ForwardTask(String)` (or gated `Option` wrappers). Keep the public API minimal.
-2. Template dialogue from packs is **mandatory** for social intents. Optional micro-SLM dialogue is forbidden unless trained local weights exist **and** a hard token cap is enforced by the host — default path is packs only.
-3. Intent set is closed; extend only with pack keys + classify rules + tests.
-4. Pack size: keep each language pack tiny (table of short strings). Do not embed large corpora in the crate.
+1. **API surface:** turns are `Reply(String)` | `Answer(String)` | `ForwardTask(String)` (or gated `Option` wrappers). Keep the public API minimal.
+2. Template dialogue from packs is **mandatory** for social intents.
+3. **Explain / Answer:** host MAY compose rich local answers via `answer_outline` / `compose_template_answer` plus optional **host-gated** micro-SLM fill (`Agent::generate_text`) with a **hard token cap**, plus consented fetch evidence. Cloud LLM APIs remain **forbidden**. When SLM weights are missing, use structured multi-section templates — never empty silence.
+4. Intent set is closed; extend only with pack keys + classify rules + tests (`Explain` / `Answer` included).
+5. Pack size: keep each language pack tiny (table of short strings). Do not embed large corpora in the crate.
+6. Chat stays network-free; the host owns `fetch` / `allow_host` and may pass evidence strings into compose.
 
 ---
 

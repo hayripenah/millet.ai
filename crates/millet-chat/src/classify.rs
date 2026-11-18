@@ -25,6 +25,10 @@ pub enum Intent {
     Reject,
     Understand,
     Clarify,
+    /// Q&A / explain — host may enrich with local SLM + fetch evidence.
+    Explain,
+    /// Alias path for answer-style prompts (same compose path as Explain).
+    Answer,
     Task(String),
     Raw,
 }
@@ -53,8 +57,39 @@ pub fn classify(text: &str, _lang: Lang) -> Intent {
     if matches_any(&norm, REJECT) {
         return Intent::Reject;
     }
+    if is_explain(&norm, text) {
+        return Intent::Explain;
+    }
 
     Intent::Task(text.trim().to_owned())
+}
+
+fn is_explain(norm: &str, raw: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "nedir",
+        "ne demek",
+        "acikla",
+        "açıkla",
+        "anlat",
+        "neden",
+        "nicin",
+        "niçin",
+        "what is",
+        "what are",
+        "how to",
+        "how do",
+        "why ",
+        "explain",
+        "describe",
+        "tell me about",
+    ];
+    if raw.contains('?') && !matches_any(norm, GREET) && !matches_any(norm, HELP) {
+        return true;
+    }
+    let folded = fold_tr(norm);
+    MARKERS
+        .iter()
+        .any(|m| folded.contains(m) || norm.contains(m))
 }
 
 fn normalize(text: &str) -> String {

@@ -101,6 +101,20 @@ impl Agent<Thinking> {
         self
     }
 
+    /// Local micro-SLM text fill for host Chat compose. `None` if no weights loaded.
+    pub fn generate_text(
+        &mut self,
+        prompt: &str,
+        max_new: usize,
+    ) -> Result<Option<(String, u32)>, ModelError> {
+        let Some(slm) = &self.shared.slm else {
+            return Ok(None);
+        };
+        let (text, tokens) = slm.generate(prompt, max_new)?;
+        self.shared.tokens += u64::from(tokens);
+        Ok(Some((text, tokens)))
+    }
+
     pub fn observe(&self, command: &ReadOnlyCommand) -> Result<Output, SandboxError> {
         millet_sandbox::run_read_only(command, self.shared.limits)
     }

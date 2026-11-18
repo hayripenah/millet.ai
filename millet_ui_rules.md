@@ -9,11 +9,12 @@ These rules apply to **every** millet.ai surface: terminal TUI, REPL chrome wher
 1. **Base chrome is grayscale only.** Backgrounds, borders, dividers, body text, hints, footers, status metadata, and chat prose MUST use gray–black tones (near-black surfaces, slate borders, white/off-white primary text, muted gray secondary text).
 2. **No decorative color washes.** No purple/indigo full-theme gradients, no colored panel fills, no rainbow status bars, no colored cards for layout.
 3. **Accent color is scarce and semantic.** Color is allowed **only** for:
-   - **Agent / product name** (brand title, e.g. `millet.ai` ASCII or wordmark)
+   - **Agent / product name** (brand title, e.g. `millet.ai` ASCII or wordmark) — **lilac**
+   - **Active module badges** (e.g. `[Sohbet]` / `[Chat]`, `[Beyin]` / `[Brain]`) — **bright green**
    - **Commands** (tokens starting with `/`, e.g. `/plan`)
    - **Parameters / flags** (tokens starting with `--`, e.g. `--intent`)
    - Optional: flag **values** as a single restrained accent distinct from flags
-4. **Everything else stays gray.** User/agent chat body, system tips, plan step text (except embedded `/` / `--` tokens), placeholders, and inactive chrome must not use brand greens, cyans, or ambers unless they are the semantic accents above.
+4. **Everything else stays gray.** User/agent chat body, system tips, plan step text (except embedded `/` / `--` tokens), placeholders, and inactive chrome must not use extra accents. Header must **not** show ready/net/slm/crystal/draft clutter — badges only when modules are on.
 5. **Terminal and native apps share one palette contract.** Hex/RGB values may differ by renderer, but the gray-base + scarce-accent rule is identical across platforms.
 
 ---
@@ -53,4 +54,5 @@ These rules apply to **every** millet.ai surface: terminal TUI, REPL chrome wher
 
 1. New UI code (TUI, desktop, mobile) MUST follow this file; PR review checks color misuse and missing collapsibles for multi-step agent actions.
 2. If a platform cannot blink or track focus, prefer **dim static caret** over a misleading blink.
-3. When in doubt: **remove color**, keep gray, accent only `/`, `--`, and the **millet.ai** name.
+3. When in doubt: **remove color**, keep gray, accent only `/`, `--`, **lilac millet.ai**, and **green module badges**.
+4. Brand title is **centered**. Chat/input panel titles use uppercase (`SOHBET`/`GİRDİ`, `CHAT`/`PROMPT`). User prompts render in a **dim box** (no `you` prefix).

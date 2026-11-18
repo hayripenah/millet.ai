@@ -58,6 +58,8 @@ pub fn badge(lang: Lang) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatTurn {
     Reply(String),
+    /// Host should compose a rich answer (outline + optional SLM/evidence).
+    Answer(String),
     ForwardTask(String),
 }
 
@@ -85,9 +87,56 @@ pub fn respond(intent: Intent, original: &str, pack: &LanguagePack) -> ChatTurn 
         Intent::Reject => ChatTurn::Reply(pack.reject.clone()),
         Intent::Understand => ChatTurn::Reply(pack.understand.clone()),
         Intent::Clarify => ChatTurn::Reply(pack.clarify.clone()),
+        Intent::Explain | Intent::Answer => ChatTurn::Answer(original.trim().to_owned()),
         Intent::Task(s) => ChatTurn::ForwardTask(s),
         Intent::Raw => ChatTurn::ForwardTask(original.trim().to_owned()),
     }
+}
+
+/// Multi-section outline for Explain/Answer (richer than one-line packs).
+pub fn answer_outline(lang: Lang, prompt: &str) -> String {
+    let pack = language_pack(lang);
+    let head = if pack.answer_lead.is_empty() {
+        match lang {
+            Lang::Tr => "Yanıt taslağı",
+            Lang::En => "Answer outline",
+        }
+        .to_owned()
+    } else {
+        pack.answer_lead.clone()
+    };
+    let q = prompt.trim();
+    match lang {
+        Lang::Tr => format!(
+            "{head}\n\n1) Soru: {q}\n2) Özet: Yerel bilgi + (varsa) onaylı fetch kanıtı.\n3) Ayrıntı: Ana noktalar aşağıda genişletilir.\n4) Sonraki adım: Sistem işi ise Beyin planı önerilebilir."
+        ),
+        Lang::En => format!(
+            "{head}\n\n1) Question: {q}\n2) Summary: Local knowledge + consented fetch evidence when available.\n3) Detail: Key points expanded below.\n4) Next: Ops tasks may get a Brain-drafted plan."
+        ),
+    }
+}
+
+/// Structured fallback when SLM weights are missing.
+pub fn compose_template_answer(lang: Lang, prompt: &str, evidence: &str) -> String {
+    let mut s = answer_outline(lang, prompt);
+    let body = match lang {
+        Lang::Tr => {
+            "\n\nAçıklama: millet yerel pack + isteğe bağlı mikro-SLM kullanır; bulut LLM yok. Somut komut/görev için plan üretilir."
+        }
+        Lang::En => {
+            "\n\nNote: millet uses local packs + optional micro-SLM; no cloud LLM. Concrete commands become plans."
+        }
+    };
+    s.push_str(body);
+    let ev = evidence.trim();
+    if !ev.is_empty() {
+        s.push_str(match lang {
+            Lang::Tr => "\n\n— kanıt —\n",
+            Lang::En => "\n\n— evidence —\n",
+        });
+        s.push_str(ev);
+    }
+    s
 }
 
 pub fn clarify_message(lang: Lang) -> String {
@@ -190,5 +239,16 @@ mod tests {
     fn empty_clarifies_without_panic() {
         let turn = interpret("   ", Lang::En);
         assert!(matches!(turn, ChatTurn::Reply(_)));
+    }
+
+    #[test]
+    fn explain_becomes_answer() {
+        assert_eq!(classify("Rust nedir?", Lang::Tr), Intent::Explain);
+        assert!(matches!(
+            interpret("What is a socket?", Lang::En),
+            ChatTurn::Answer(_)
+        ));
+        let outline = answer_outline(Lang::En, "What is RAM?");
+        assert!(outline.len() > 40);
     }
 }
