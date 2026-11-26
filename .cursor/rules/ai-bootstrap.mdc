@@ -1,0 +1,6 @@
+---
+description: Mandatory skill-only migration bootstrap for millet.ai
+alwaysApply: true
+---
+
+Follow `AGENTS.md`. Before any other work, apply `docs/AI_BOOTSTRAP.md`.

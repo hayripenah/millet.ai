@@ -1,4 +1,5 @@
 # CURSOR AGENT TOKEN VE BAĞLAM KISITLAYICILARI (ZORUNLU)
+0. **Bootstrap Kapısı:** Depoda çalışmaya başlamadan önce `AGENTS.md` ve `docs/AI_BOOTSTRAP.md` zorunludur; bekleyen skill-only migrasyonu diğer tüm işlerden önce uygulanır.
 1. **Sıfır Açıklama Politikası (Zero-Prose Output):** Mimari özet, giriş cümlesi, plan veya kapanış metni YAZMA. Yalnızca doğrudan dosya oluştur/düzenle ve işlem bitince tek satırlık durum bildirimi ver (Örn: `[OK] Adım 1 tamamlandı. Onay bekleniyor.`).
 2. **Sert Durma Kapısı (Hard Stop Gate):** Tek seferde YALNIZCA istenen aktif adımı uygula ve **DUR**. Kullanıcı açıkça `"Devam et"` demeden bir sonraki adıma geçme.
 3. **Minimal Kod Yorumu:** Kod içine uzun `///` dokümantasyon blokları veya bariz satır açıklamaları ekleme; yalnızca kritik `unsafe` blokları ve tip güvenliği invariant'ları için tek satırlık açıklama yaz.
