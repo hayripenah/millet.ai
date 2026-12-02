@@ -6,24 +6,23 @@ publish.workspace = true
 
 [dev-dependencies]
 millet-core.workspace = true
-millet-memory.workspace = true
 
 [[test]]
 name = "readonly_safety"
-path = "readonly_safety.rs"
+path = "tests/readonly_safety.rs"
 
 [[test]]
 name = "latency"
-path = "latency.rs"
-
-[[test]]
-name = "memory_cycle"
-path = "memory_cycle.rs"
+path = "tests/latency.rs"
 
 [[test]]
 name = "binary_budget"
-path = "binary_budget.rs"
+path = "tests/binary_budget.rs"
 
 [[test]]
 name = "ram_budget"
-path = "ram_budget.rs"
+path = "tests/ram_budget.rs"
+
+[[test]]
+name = "skill_contract"
+path = "tests/skill_contract.rs"

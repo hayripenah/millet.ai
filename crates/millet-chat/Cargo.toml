@@ -1,7 +1,0 @@
-[package]
-name = "millet-chat"
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]

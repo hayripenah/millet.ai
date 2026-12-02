@@ -1,9 +1,0 @@
-[package]
-name = "millet-nn"
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]
-millet-tensor.workspace = true
-millet-tokenizer.workspace = true

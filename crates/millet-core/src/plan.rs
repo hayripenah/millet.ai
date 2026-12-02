@@ -1,4 +1,3 @@
-use crate::learn::Intent;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,17 +44,16 @@ impl Step {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
     Manual,
-    Crystal(u64),
-    Model,
+    Skill(String),
 }
 
 // Invariant: only Agent<Thinking> builds a Plan; not Clone, so one approval per plan.
 #[derive(Debug)]
 pub struct Plan {
-    pub(crate) intent: Option<Intent>,
+    pub(crate) intent: Option<String>,
     pub(crate) steps: Vec<Step>,
     pub(crate) origin: Origin,
     pub(crate) tokens: u32,
@@ -67,11 +65,11 @@ impl Plan {
     }
 
     pub fn intent(&self) -> Option<&str> {
-        self.intent.as_ref().map(Intent::text)
+        self.intent.as_deref()
     }
 
-    pub fn origin(&self) -> Origin {
-        self.origin
+    pub fn origin(&self) -> &Origin {
+        &self.origin
     }
 
     pub fn tokens(&self) -> u32 {
